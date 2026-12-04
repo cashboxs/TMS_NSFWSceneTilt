@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 cashboxs (original project material only)
+// See ADDITIONAL_TERMS.md and THIRD_PARTY_NOTICES.md.
+
 #pragma once
 
 
@@ -79,9 +83,9 @@ private:
     Callback callback_;
     std::mutex mutex_;
     std::condition_variable cv_;
-    std::thread worker_;
     Clock::time_point due_{};
     std::uint64_t generation_{0}, epoch_{0};
     std::uint32_t thread_{0};
     bool stopping_{false}, armed_{false};
+    std::thread worker_;
 };

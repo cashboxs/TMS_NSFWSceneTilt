@@ -1,0 +1,98 @@
+{
+  "directxmath": {
+    "CMAKE_BUILD_TYPE": "Release",
+    "CMAKE_CXX_FLAGS": "' /nologo /DWIN32 /D_WINDOWS /utf-8 /GR /EHsc /MP '",
+    "CMAKE_CXX_FLAGS_DEBUG": "'/MDd /Z7 /Ob0 /Od /RTC1 '",
+    "CMAKE_CXX_FLAGS_MINSIZEREL": "/O1 /Ob1 /DNDEBUG",
+    "CMAKE_CXX_FLAGS_RELEASE": "'/MD /O2 /Oi /Gy /DNDEBUG /Z7 '",
+    "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "/Zi /O2 /Ob1 /DNDEBUG",
+    "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreaded$<$<CONFIG:Debug>:Debug>$<$<STREQUAL:dynamic,dynamic>:DLL>",
+    "VCPKG_CRT_LINKAGE": "dynamic",
+    "VCPKG_TARGET_TRIPLET": "x64-windows-static-md",
+    "CMAKE_RC_COMPILER_WORKS": "1"
+  },
+  "directxtk": {
+    "CMAKE_BUILD_TYPE": "Release",
+    "CMAKE_CXX_FLAGS": "' /nologo /DWIN32 /D_WINDOWS /utf-8 /GR /EHsc /MP '",
+    "CMAKE_CXX_FLAGS_DEBUG": "'/MDd /Z7 /Ob0 /Od /RTC1 '",
+    "CMAKE_CXX_FLAGS_MINSIZEREL": "/O1 /Ob1 /DNDEBUG",
+    "CMAKE_CXX_FLAGS_RELEASE": "'/MD /O2 /Oi /Gy /DNDEBUG /Z7 '",
+    "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "/Zi /O2 /Ob1 /DNDEBUG",
+    "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreaded$<$<CONFIG:Debug>:Debug>$<$<STREQUAL:dynamic,dynamic>:DLL>",
+    "VCPKG_CRT_LINKAGE": "dynamic",
+    "VCPKG_TARGET_TRIPLET": "x64-windows-static-md",
+    "CMAKE_RC_COMPILER_WORKS": "1"
+  },
+  "fmt": {
+    "CMAKE_BUILD_TYPE": "Release",
+    "CMAKE_CXX_FLAGS": "' /nologo /DWIN32 /D_WINDOWS /utf-8 /GR /EHsc /MP '",
+    "CMAKE_CXX_FLAGS_DEBUG": "'/MDd /Z7 /Ob0 /Od /RTC1 '",
+    "CMAKE_CXX_FLAGS_MINSIZEREL": "/O1 /Ob1 /DNDEBUG",
+    "CMAKE_CXX_FLAGS_RELEASE": "'/MD /O2 /Oi /Gy /DNDEBUG /Z7 '",
+    "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "/O2 /Ob1 /DNDEBUG",
+    "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreaded$<$<CONFIG:Debug>:Debug>$<$<STREQUAL:dynamic,dynamic>:DLL>",
+    "VCPKG_CRT_LINKAGE": "dynamic",
+    "VCPKG_TARGET_TRIPLET": "x64-windows-static-md",
+    "CMAKE_RC_COMPILER_WORKS": "1"
+  },
+  "nlohmann-json": {
+    "CMAKE_BUILD_TYPE": "Release",
+    "CMAKE_CXX_FLAGS": "' /nologo /DWIN32 /D_WINDOWS /utf-8 /GR /EHsc /MP '",
+    "CMAKE_CXX_FLAGS_DEBUG": "'/MDd /Z7 /Ob0 /Od /RTC1 '",
+    "CMAKE_CXX_FLAGS_MINSIZEREL": "/O1 /Ob1 /DNDEBUG",
+    "CMAKE_CXX_FLAGS_RELEASE": "'/MD /O2 /Oi /Gy /DNDEBUG /Z7 '",
+    "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "/O2 /Ob1 /DNDEBUG",
+    "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreaded$<$<CONFIG:Debug>:Debug>$<$<STREQUAL:dynamic,dynamic>:DLL>",
+    "VCPKG_CRT_LINKAGE": "dynamic",
+    "VCPKG_TARGET_TRIPLET": "x64-windows-static-md",
+    "CMAKE_RC_COMPILER_WORKS": "1"
+  },
+  "rapidcsv": {
+    "CMAKE_BUILD_TYPE": "Release",
+    "CMAKE_CXX_FLAGS": "' /nologo /DWIN32 /D_WINDOWS /utf-8 /GR /EHsc /MP '",
+    "CMAKE_CXX_FLAGS_DEBUG": "'/MDd /Z7 /Ob0 /Od /RTC1 '",
+    "CMAKE_CXX_FLAGS_MINSIZEREL": "/O1 /Ob1 /DNDEBUG",
+    "CMAKE_CXX_FLAGS_RELEASE": "'/MD /O2 /Oi /Gy /DNDEBUG /Z7 '",
+    "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "/Zi /O2 /Ob1 /DNDEBUG",
+    "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreaded$<$<CONFIG:Debug>:Debug>$<$<STREQUAL:dynamic,dynamic>:DLL>",
+    "VCPKG_CRT_LINKAGE": "dynamic",
+    "VCPKG_TARGET_TRIPLET": "x64-windows-static-md",
+    "CMAKE_RC_COMPILER_WORKS": "1"
+  },
+  "spdlog": {
+    "CMAKE_BUILD_TYPE": "Release",
+    "CMAKE_CXX_FLAGS": "' /nologo /DWIN32 /D_WINDOWS /utf-8 /GR /EHsc /MP '",
+    "CMAKE_CXX_FLAGS_DEBUG": "'/MDd /Z7 /Ob0 /Od /RTC1 '",
+    "CMAKE_CXX_FLAGS_MINSIZEREL": "/O1 /Ob1 /DNDEBUG",
+    "CMAKE_CXX_FLAGS_RELEASE": "'/MD /O2 /Oi /Gy /DNDEBUG /Z7 '",
+    "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "/Zi /O2 /Ob1 /DNDEBUG",
+    "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreaded$<$<CONFIG:Debug>:Debug>$<$<STREQUAL:dynamic,dynamic>:DLL>",
+    "VCPKG_CRT_LINKAGE": "dynamic",
+    "VCPKG_TARGET_TRIPLET": "x64-windows-static-md",
+    "CMAKE_RC_COMPILER_WORKS": "1"
+  },
+  "toml11": {
+    "CMAKE_BUILD_TYPE": "Release",
+    "CMAKE_CXX_FLAGS": "' /nologo /DWIN32 /D_WINDOWS /utf-8 /GR /EHsc /MP '",
+    "CMAKE_CXX_FLAGS_DEBUG": "'/MDd /Z7 /Ob0 /Od /RTC1 '",
+    "CMAKE_CXX_FLAGS_MINSIZEREL": "/O1 /Ob1 /DNDEBUG",
+    "CMAKE_CXX_FLAGS_RELEASE": "'/MD /O2 /Oi /Gy /DNDEBUG /Z7 '",
+    "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "/Zi /O2 /Ob1 /DNDEBUG",
+    "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreaded$<$<CONFIG:Debug>:Debug>$<$<STREQUAL:dynamic,dynamic>:DLL>",
+    "VCPKG_CRT_LINKAGE": "dynamic",
+    "VCPKG_TARGET_TRIPLET": "x64-windows-static-md",
+    "CMAKE_RC_COMPILER_WORKS": "1"
+  },
+  "xbyak": {
+    "CMAKE_BUILD_TYPE": "Release",
+    "CMAKE_CXX_FLAGS": "' /nologo /DWIN32 /D_WINDOWS /utf-8 /GR /EHsc /MP '",
+    "CMAKE_CXX_FLAGS_DEBUG": "'/MDd /Z7 /Ob0 /Od /RTC1 '",
+    "CMAKE_CXX_FLAGS_MINSIZEREL": "/MD /O1 /Ob1 /DNDEBUG",
+    "CMAKE_CXX_FLAGS_RELEASE": "'/MD /O2 /Oi /Gy /DNDEBUG /Z7 '",
+    "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "/MD /Zi /O2 /Ob1 /DNDEBUG",
+    "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreaded$<$<CONFIG:Debug>:Debug>$<$<STREQUAL:dynamic,dynamic>:DLL>",
+    "VCPKG_CRT_LINKAGE": "dynamic",
+    "VCPKG_TARGET_TRIPLET": "x64-windows-static-md",
+    "CMAKE_RC_COMPILER_WORKS": "1"
+  }
+}

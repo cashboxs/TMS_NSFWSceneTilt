@@ -1,0 +1,53 @@
+# Build and installation directories
+/build/
+/install/
+/out/
+/.vcpkg_installed/
+/vcpkg_installed/
+
+# Visual Studio
+/.vs/
+*.user
+*.suo
+*.VC.db
+*.VC.opendb
+*.sln
+*.vcxproj
+*.vcxproj.filters
+
+# CMake
+/CMakeUserPresets.json
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+compile_commands.json
+build.ninja
+.ninja_deps
+.ninja_log
+
+# Compiled binaries and intermediate files
+*.dll
+*.lib
+*.pdb
+*.exp
+*.obj
+*.exe
+*.ilk
+*.pch
+*.idb
+*.ipdb
+*.iobj
+
+# Logs and temporary files
+*.log
+*.tmp
+*.bak
+*.old
+
+# Operating system files
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Local template migration guide
+/TMS通用工程使用及迁移指南.txt

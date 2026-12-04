@@ -1,0 +1,379 @@
+{
+  "audit_date": "2026-12-03",
+  "commonlib": {
+    "version": "12.1.0",
+    "repository": "https://github.com/alandtse/CommonLibSSE-NG",
+    "commit": "8ffc2b74af015f837de53cc02b0cb470a15678e4",
+    "observed_checkout_clean": true,
+    "openvr": {
+      "repository": "https://github.com/ValveSoftware/openvr",
+      "commit": "60eb187801956ad277f1cae6680e3a410ee0873b",
+      "initialized": false,
+      "consumer_enabled": false
+    }
+  },
+  "vcpkg": {
+    "repository": "https://github.com/microsoft/vcpkg",
+    "commit": "f95cdc13d26e75a4d860bc2d1594afba27643888",
+    "tool_version": "2026-02-21",
+    "tool_commit": "82f3841f4f91e8389b7c7ddf61e6733683b2f67b",
+    "exe_sha256": "1e679c2c58a29735303e5875a121593be49b0e3c0f7eb7178b34449b3ab8022c",
+    "installed_manifest_baseline": "ee12231b20c95013c6638d845d04c91559a1d1ff",
+    "ng_source_registry_baseline": "00c5775211f45cd08b37fce0484b4cb940e422ab"
+  },
+  "observed_archive": {
+    "bytes": 602042252,
+    "sha256": "22201b173fcce9a2dab8a9fa0fcbf1a9c1c9f48a6a22c8c4d4abb81a2fdf3b0b",
+    "original_build_cache_present": false,
+    "origin": "UNKNOWN: current archive has no adjacent producer build metadata",
+    "object_directives": [
+      "/DEFAULTLIB:MSVCRT",
+      "/DEFAULTLIB:OLDNAMES",
+      "/DEFAULTLIB:msvcprt",
+      "/DEFAULTLIB:uuid.lib",
+      "/FAILIFMISMATCH:RuntimeLibrary=MD_DynamicRelease",
+      "/FAILIFMISMATCH:_COROUTINE_ABI=2",
+      "/FAILIFMISMATCH:_CRT_STDIO_ISO_WIDE_SPECIFIERS=0",
+      "/FAILIFMISMATCH:_ITERATOR_DEBUG_LEVEL=0",
+      "/FAILIFMISMATCH:_MSC_VER=1900",
+      "/FAILIFMISMATCH:annotate_optional=0",
+      "/FAILIFMISMATCH:annotate_string=0",
+      "/FAILIFMISMATCH:annotate_vector=0"
+    ]
+  },
+  "consumer_contract": {
+    "compiler": "MSVC 19.51.36256",
+    "windows_sdk": "10.0.26100.0",
+    "generator": "Ninja",
+    "cxx_standard": 23,
+    "target_triplet": "x64-windows-static-md",
+    "host_triplet": "x64-windows",
+    "cmake_options": {
+      "CMAKE_BUILD_TYPE": "Release",
+      "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreadedDLL",
+      "COMMONLIB_ENABLE_IPO": "OFF",
+      "COMMONLIB_PREBUILT": "OFF",
+      "ENABLE_SKYRIM_AE": "ON",
+      "ENABLE_SKYRIM_SE": "ON",
+      "ENABLE_SKYRIM_VR": "OFF",
+      "REX_OPTION_INI": "OFF",
+      "REX_OPTION_JSON": "OFF",
+      "REX_OPTION_TOML": "OFF",
+      "SKSE_SUPPORT_PATCH_SAFETY": "OFF",
+      "SKSE_SUPPORT_XBYAK": "OFF",
+      "VCPKG_MANIFEST_INSTALL": "OFF",
+      "VCPKG_MANIFEST_MODE": "ON"
+    },
+    "build_tests": "OFF",
+    "iterator_debug_level": 0,
+    "note": "Observed consumer requirements, not verified producer configuration."
+  },
+  "dependencies": [
+    {
+      "name": "vcpkg-cmake-config",
+      "version": "2024-05-23",
+      "port_revision": 0,
+      "triplet": "x64-windows",
+      "abi": "23deb9c5d83ffa34c826c6b8ff3338e6efec3ba1f0346da3d0e9d0e14581940e",
+      "features": [
+        "core"
+      ],
+      "depends": "",
+      "license_expression": "MIT",
+      "port_tree": "97a63e4bc1a17422ffe4eff71da53b4b561a7841",
+      "licenses": [
+        "licenses/x64-windows/vcpkg-cmake-config/copyright"
+      ],
+      "source": {
+        "repository": "https://github.com/microsoft/vcpkg",
+        "port_tree": "97a63e4bc1a17422ffe4eff71da53b4b561a7841",
+        "local_recipe": "build-scripts/ports/vcpkg-cmake-config",
+        "note": "Host helper port files are the source."
+      },
+      "patches": []
+    },
+    {
+      "name": "vcpkg-cmake",
+      "version": "2024-04-23",
+      "port_revision": 0,
+      "triplet": "x64-windows",
+      "abi": "0fbc96cb92959a88f529daee283fb6faaad3dd74ad599b01f76d1fe877214bea",
+      "features": [
+        "core"
+      ],
+      "depends": "",
+      "license_expression": "MIT",
+      "port_tree": "e74aa1e8f93278a8e71372f1fa08c3df420eb840",
+      "licenses": [
+        "licenses/x64-windows/vcpkg-cmake/copyright"
+      ],
+      "source": {
+        "repository": "https://github.com/microsoft/vcpkg",
+        "port_tree": "e74aa1e8f93278a8e71372f1fa08c3df420eb840",
+        "local_recipe": "build-scripts/ports/vcpkg-cmake",
+        "note": "Host helper port files are the source."
+      },
+      "patches": []
+    },
+    {
+      "name": "directxmath",
+      "version": "2025-04-03",
+      "port_revision": 0,
+      "triplet": "x64-windows-static-md",
+      "abi": "a6216a670b92b45f57c3f5b07b81a96159e21b149abac2c9be187d4fde267ba7",
+      "features": [
+        "core"
+      ],
+      "depends": "vcpkg-cmake:x64-windows, vcpkg-cmake-config:x64-windows",
+      "license_expression": "MIT",
+      "port_tree": "b199edaeaf0b2b92a634dfeb1289879ea5eeae7f",
+      "licenses": [
+        "licenses/x64-windows-static-md/directxmath/copyright"
+      ],
+      "source": {
+        "repository": "https://github.com/Microsoft/DirectXMath",
+        "ref": "apr2025",
+        "url": "https://github.com/Microsoft/DirectXMath/archive/apr2025.tar.gz",
+        "check_url": "https://codeload.github.com/Microsoft/DirectXMath/tar.gz/apr2025",
+        "sha512": "c7d3b107180b269c5c4e823fa51d96a316dc35cace3cb13f030022d9096c9465e8a770559419176692b047574fd67c96d8527abd8817998264a149eee0b88c9d",
+        "local_archive_verified": true
+      },
+      "patches": [
+        {
+          "file": "build-scripts/ports/directxmath/Linux-SHMath-SAL.patch",
+          "sha256": "16032bc1bf50f695922c242e1ca2c3a9aa4160d81808eab54cd4c7fbbe86ca10",
+          "referenced_in_port": true,
+          "application_evidence": [
+            "-- Applying patch Linux-SHMath-SAL.patch"
+          ]
+        },
+        {
+          "file": "build-scripts/ports/directxmath/MinGW-fix.patch",
+          "sha256": "cbacb91ceefad2fac32f6310d83c99a5e426c463364ce7c7f91f032a5216a0ab",
+          "referenced_in_port": true,
+          "application_evidence": [
+            "-- Applying patch MinGW-fix.patch"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "directxtk",
+      "version": "2025-10-27",
+      "port_revision": 0,
+      "triplet": "x64-windows-static-md",
+      "abi": "218ff13334d7e4f9f452f22d07afdb7505ece171704e5a476a58deab5215ce9b",
+      "features": [
+        "core"
+      ],
+      "depends": "directxmath, vcpkg-cmake:x64-windows, vcpkg-cmake-config:x64-windows",
+      "license_expression": "MIT",
+      "port_tree": "75f06c1ce10a74ca4f85fee00f4c998ce963c3ea",
+      "licenses": [
+        "licenses/x64-windows-static-md/directxtk/copyright"
+      ],
+      "source": {
+        "repository": "https://github.com/Microsoft/DirectXTK",
+        "ref": "oct2025",
+        "url": "https://github.com/Microsoft/DirectXTK/archive/oct2025.tar.gz",
+        "check_url": "https://codeload.github.com/Microsoft/DirectXTK/tar.gz/oct2025",
+        "sha512": "3be2fce3c3a34a22b7bdfda914ca45930c5b979bb467530b8cbb510c0f58485056c285ff86ddaecbc5aac95ae67f0b92c4e1dd8261cee4a87cf3e7056329ac28",
+        "local_archive_verified": true
+      },
+      "patches": [
+        {
+          "file": "build-scripts/ports/directxtk/CMake-build-options-improvements.patch",
+          "sha256": "5a42b3b47b9a79896e2c2b392426e333923dac7942bf22398d4e6a682fb09baf",
+          "referenced_in_port": true,
+          "application_evidence": [
+            "-- Applying patch CMake-build-options-improvements.patch"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "fmt",
+      "version": "12.1.0",
+      "port_revision": 0,
+      "triplet": "x64-windows-static-md",
+      "abi": "b4cae15d91099203db91400a969cdb52efd85a23a19f0234100056e4af2a5f73",
+      "features": [
+        "core"
+      ],
+      "depends": "vcpkg-cmake:x64-windows, vcpkg-cmake-config:x64-windows",
+      "license_expression": "MIT",
+      "port_tree": "936231a2c765082457d348a8781ea9d3610eb331",
+      "licenses": [
+        "licenses/x64-windows-static-md/fmt/copyright"
+      ],
+      "source": {
+        "repository": "https://github.com/fmtlib/fmt",
+        "ref": "12.1.0",
+        "url": "https://github.com/fmtlib/fmt/archive/12.1.0.tar.gz",
+        "check_url": "https://codeload.github.com/fmtlib/fmt/tar.gz/12.1.0",
+        "sha512": "f0da82c545b01692e9fd30fdfb613dbb8dd9716983dcd0ff19ac2a8d36f74beb5540ef38072fdecc1e34191b3682a8542ecbf3a61ef287dbba0a2679d4e023f2",
+        "local_archive_verified": true
+      },
+      "patches": []
+    },
+    {
+      "name": "nlohmann-json",
+      "version": "3.12.0",
+      "port_revision": 1,
+      "triplet": "x64-windows-static-md",
+      "abi": "66876a5c5438b0f5efc72a2ca09d497aa8185176f17d3da0938477ccc75fc739",
+      "features": [
+        "core"
+      ],
+      "depends": "vcpkg-cmake:x64-windows, vcpkg-cmake-config:x64-windows",
+      "license_expression": "MIT",
+      "port_tree": "f89a58e6478ca1e39120e93e7ed535c4aaf8198c",
+      "licenses": [
+        "licenses/x64-windows-static-md/nlohmann-json/copyright"
+      ],
+      "source": {
+        "repository": "https://github.com/nlohmann/json",
+        "ref": "v3.12.0",
+        "url": "https://github.com/nlohmann/json/archive/v3.12.0.tar.gz",
+        "check_url": "https://codeload.github.com/nlohmann/json/tar.gz/v3.12.0",
+        "sha512": "6cc1e86261f8fac21cc17a33da3b6b3c3cd5c116755651642af3c9e99bb3538fd42c1bd50397a77c8fb6821bc62d90e6b91bcdde77a78f58f2416c62fc53b97d",
+        "local_archive_verified": true
+      },
+      "patches": [
+        {
+          "file": "build-scripts/ports/nlohmann-json/fix-4742_std_optional.patch",
+          "sha256": "218c2182366f1e9b997fc81f1b27b951a1438a3578f8e0cb22a1957cc326ccbd",
+          "referenced_in_port": true,
+          "application_evidence": [
+            "-- Applying patch fix-4742_std_optional.patch"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "rapidcsv",
+      "version": "8.90",
+      "port_revision": 0,
+      "triplet": "x64-windows-static-md",
+      "abi": "6d7774eb2bf20dfc4ba3ff0e81ecbf965cf1b62647e0ecee76c1d51c6d44fdac",
+      "features": [
+        "core"
+      ],
+      "depends": "vcpkg-cmake:x64-windows",
+      "license_expression": "BSD-3-Clause",
+      "port_tree": "5df7f5dbd4d9600f3d6718e641e5fd4accb17f70",
+      "licenses": [
+        "licenses/x64-windows-static-md/rapidcsv/copyright"
+      ],
+      "source": {
+        "repository": "https://github.com/d99kris/rapidcsv",
+        "ref": "v8.90",
+        "url": "https://github.com/d99kris/rapidcsv/archive/v8.90.tar.gz",
+        "check_url": "https://codeload.github.com/d99kris/rapidcsv/tar.gz/v8.90",
+        "sha512": "bff69f7e15c96761a2553afa5bcab3375540f78aed7687a0357312769cd63f8c47187768a87f8a910c867f4fa3f99d19fcc48a2631b0b62a543b4627e1540458",
+        "local_archive_verified": true
+      },
+      "patches": []
+    },
+    {
+      "name": "simpleini",
+      "version": "4.25",
+      "port_revision": 0,
+      "triplet": "x64-windows-static-md",
+      "abi": "a2a0cf747761dd78f03979932c7c1b14ceeff787fa5ab3c9b515776658d0585c",
+      "features": [
+        "core"
+      ],
+      "depends": "",
+      "license_expression": "MIT",
+      "port_tree": "06c790643704fb4cf135f9003b3deba428684237",
+      "licenses": [
+        "licenses/x64-windows-static-md/simpleini/copyright"
+      ],
+      "source": {
+        "repository": "https://github.com/brofield/simpleini",
+        "ref": "v4.25",
+        "url": "https://github.com/brofield/simpleini/archive/v4.25.tar.gz",
+        "check_url": "https://codeload.github.com/brofield/simpleini/tar.gz/v4.25",
+        "sha512": "b937c18a7b6277d77ca7ebfb216af4984810f77af4c32d101b7685369a4bd5eb61406223f82698e167e6311a728d07415ab59639fdf19eff71ad6dc2abfda989",
+        "local_archive_verified": true
+      },
+      "patches": []
+    },
+    {
+      "name": "spdlog",
+      "version": "1.16.0",
+      "port_revision": 0,
+      "triplet": "x64-windows-static-md",
+      "abi": "057c45bb9755fbba7975e3d37e834c079e7b5a18aa8512b85955b3de206b2f5c",
+      "features": [
+        "core"
+      ],
+      "depends": "fmt, vcpkg-cmake:x64-windows, vcpkg-cmake-config:x64-windows",
+      "license_expression": "MIT",
+      "port_tree": "5e6886c421877c656b6be701880e2cbe2bc16131",
+      "licenses": [
+        "licenses/x64-windows-static-md/spdlog/copyright"
+      ],
+      "source": {
+        "repository": "https://github.com/gabime/spdlog",
+        "ref": "v1.16.0",
+        "url": "https://github.com/gabime/spdlog/archive/v1.16.0.tar.gz",
+        "check_url": "https://codeload.github.com/gabime/spdlog/tar.gz/v1.16.0",
+        "sha512": "3c330162201fb405a08040327e08bc3f90336f431b8865d250e1cf171e48eb8a07a0245a8f60118022869de1ee38209b14da76bf6bcc2ec3da60f1853adaf958",
+        "local_archive_verified": true
+      },
+      "patches": []
+    },
+    {
+      "name": "toml11",
+      "version": "4.4.0",
+      "port_revision": 0,
+      "triplet": "x64-windows-static-md",
+      "abi": "ce8dc2e9fcb865d1972c95ec2271e2ff6558c732370d3f4583dc8c3303b94a44",
+      "features": [
+        "core"
+      ],
+      "depends": "vcpkg-cmake:x64-windows, vcpkg-cmake-config:x64-windows",
+      "license_expression": "MIT",
+      "port_tree": "c4b423ef3f1700c7b9edf35e53cbfacb372108c9",
+      "licenses": [
+        "licenses/x64-windows-static-md/toml11/copyright"
+      ],
+      "source": {
+        "repository": "https://github.com/ToruNiina/toml11",
+        "ref": "v4.4.0",
+        "url": "https://github.com/ToruNiina/toml11/archive/v4.4.0.tar.gz",
+        "check_url": "https://codeload.github.com/ToruNiina/toml11/tar.gz/v4.4.0",
+        "sha512": "1779c6b21a0a4000f49e5bf3a8b1288989622eb4a4e365cd6c49d9a8cc859ad18514b94dca63bd8a49f554aa7387882a1a089fadde267cebdf2a8aa49aacd11b",
+        "local_archive_verified": true
+      },
+      "patches": []
+    },
+    {
+      "name": "xbyak",
+      "version": "7.28",
+      "port_revision": 0,
+      "triplet": "x64-windows-static-md",
+      "abi": "262d2dbcd5019764df49f8bdaf73d3a9e0da8048cd3996e57cfa1a88e0342ca5",
+      "features": [
+        "core"
+      ],
+      "depends": "vcpkg-cmake:x64-windows, vcpkg-cmake-config:x64-windows",
+      "license_expression": "BSD-3-Clause",
+      "port_tree": "fe843e85888a7fa80dddd77627ee4f0572fbd9b4",
+      "licenses": [
+        "licenses/x64-windows-static-md/xbyak/copyright"
+      ],
+      "source": {
+        "repository": "https://github.com/herumi/xbyak",
+        "ref": "v7.28",
+        "url": "https://github.com/herumi/xbyak/archive/v7.28.tar.gz",
+        "check_url": "https://codeload.github.com/herumi/xbyak/tar.gz/v7.28",
+        "sha512": "443c5c0f14182e46b07af18ee5bd631a0557c37c6b92f6b19a3100dcc8f7b8baa100b7f142fc182cb8d74537bd69459f1065b39078a8a8d02f247133c9c46be4",
+        "local_archive_verified": true
+      },
+      "patches": []
+    }
+  ]
+}

@@ -1,12 +1,17 @@
-
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 cashboxs (original project material only)
+// See ADDITIONAL_TERMS.md and THIRD_PARTY_NOTICES.md.
 
 #include "PCH.h"
+#include "PluginInfo.h"
 #include "SKSEMenuFramework.h"
 #include "OStimLegacyThreadAPI.h"
 #include "NSTActorTiltInteropState.h"
 #include "NSTIndoorSurfaceValidation.h"
 #include "NSTIndoorTiltAuthorization.h"
 #include "NSTSharedSlopeValidation.h"
+#include "NSTSexLabBridge.h"
+#include "NSTSexLabRoutingPolicy.h"
 #include "RE/B/bhkPickData.h"
 #include "RE/B/bhkWorld.h"
 #include "RE/C/CollisionLayers.h"
@@ -14,6 +19,7 @@
 #include "RE/H/hkpWorldObject.h"
 #include <xmmintrin.h>
 #include "TMSPoseWakeTimer.h"
+#include "NSTPPlusPosePolicy.h"
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -29,6 +35,7 @@
 #include <string_view>
 #include <unordered_set>
 #include <algorithm>
+#include <charconv>
 
 namespace {
 constexpr const char* kSkeletonRoot = "NPC Root [Root]";
@@ -40,7 +47,19 @@ constexpr float kMaxPairDistance = 2048.f;
 constexpr float kMaxLocalMove = 2048.f;
 
 enum class Framework : std::uint8_t { kNone, kOStim, kSexLab };
+enum class SexLabImplementation : std::uint8_t { kUnknown, kLegacy, kPPlus };
+const char* SexLabImplementationName(SexLabImplementation value) {
+    switch (value) {
+    case SexLabImplementation::kLegacy: return "Legacy";
+    case SexLabImplementation::kPPlus: return "PPlus";
+    default: return "Unknown";
+    }
+}
 const char* FrameworkName(Framework f);
+int CurrentStartDeadlineMs();
+int CurrentMinPoseAgeMs();
+bool IsPPlusPendingPose();
+void ArmPPlusPostCommitCheck(std::uint32_t thread, std::uint64_t epoch);
 
 void EnqueueGameTask(std::function<void()> fn);
 std::atomic<std::uint64_t> eventEpoch{0};
@@ -52,6 +71,7 @@ std::atomic<std::uint32_t> actorBID{0};
 
 std::atomic<std::uint64_t> pendingStartEpoch{0};
 std::atomic<std::uint32_t> pendingThread{0};
+std::atomic<Framework> pendingFramework{Framework::kNone};
 std::atomic<bool> autoTerrainEnabled{true};
 std::atomic<bool> graphAuditOnly{false};
 std::atomic<bool> auditOnlyActive{false};
@@ -77,10 +97,13 @@ std::atomic<float> appliedRoll{0.f};
 std::atomic<bool> pairApplied{false};
 std::atomic<bool> fatalGraphFault{false};
 std::atomic<float> appliedPitch{0.f};
-std::atomic<bool> sexLabEnabled{false};
+std::atomic<SexLabImplementation> slSelectedImplementation{SexLabImplementation::kUnknown};
+std::atomic<std::int32_t> sexLabMaxStartAgeMs{1800};
+std::atomic<std::int32_t> sexLabMinPoseAgeMs{200};
+constexpr std::int32_t kPPlusMaxStartAgeMs=NSTPPlusPose::kDeadlineMs;
+constexpr std::int32_t kPPlusWarmupSampleMs=NSTPPlusPose::kSampleIntervalMs;
 std::atomic<std::int32_t> configuredLogLevel{static_cast<std::int32_t>(spdlog::level::info)};
 std::atomic<std::uint32_t> legacyThreadsABI{0};
-constexpr const char* kNSTVersion = "1.0.0";
 constexpr const wchar_t* kNSTIniPath = L"Data/SKSE/Plugins/TMS_NSFWSceneTilt.ini";
 
 const char* LogLevelName(std::int32_t level) {
@@ -126,6 +149,13 @@ std::atomic<bool> papyrusFallbackEnabled{false};
 std::atomic<std::int32_t> maxStartAgeMs{200};
 std::atomic<std::int32_t> minPoseAgeMs{32};
 std::atomic<std::int32_t> poseSampleSpacingMs{16};
+int CurrentPoseSpacingMs() {
+    if (pendingFramework.load()==Framework::kSexLab &&
+        slSelectedImplementation.load()==SexLabImplementation::kPPlus) {
+        return std::max(kPPlusWarmupSampleMs,poseSampleSpacingMs.load());
+    }
+    return poseSampleSpacingMs.load();
+}
 std::atomic<float> maxUnsettledRootGap{64.f};
 std::atomic<std::uint64_t> nativeNodeSerial{0};
 std::atomic<std::int64_t> signalAtMs{0};
@@ -157,10 +187,11 @@ std::int64_t SignalAgeMs() {
 }
 void Timeline(const char* stage, std::uint32_t thread, std::uint64_t epoch) {
     spdlog::debug("[Timeline] stage={} thread={} epoch={} elapsedMs={} limitMs={} fadeState=UNVERIFIED",
-        stage,thread,epoch,SignalAgeMs(),maxStartAgeMs.load());
+        stage,thread,epoch,SignalAgeMs(),CurrentStartDeadlineMs());
 }
 TMSPoseWakeTimer& LocalAuditWakeTimer();
 TMSPoseWakeTimer& SyncWakeTimer();
+TMSPoseWakeTimer& PPlusPostCommitWakeTimer();
 void SyncPairOnGameThread(std::uint32_t thread, std::uint64_t epoch);
 void SyncSoloOnGameThread(std::uint32_t thread, std::uint64_t epoch);
 void SyncMultiOnGameThread(std::uint32_t thread, std::uint64_t epoch);
@@ -171,9 +202,9 @@ void ReadFurnitureOnGameThread(std::uint32_t tid, std::uint32_t refID, const cha
 
 bool WithinStartDeadline(std::uint32_t thread,std::uint64_t epoch,const char* stage) {
     const auto age=SignalAgeMs();
-    if (age<0 || age>maxStartAgeMs.load()) {
+    if (age<0 || age>CurrentStartDeadlineMs()) {
         spdlog::warn("[StartGuard] SKIP_LATE stage={} thread={} epoch={} elapsedMs={} deadlineMs={} (no late Actor3D write)",
-            stage,thread,epoch,age,maxStartAgeMs.load());
+            stage,thread,epoch,age,CurrentStartDeadlineMs());
 
         return false;
     }
@@ -187,7 +218,39 @@ bool ostimSignalActive=false;
 bool ostimCanonicalSeen=false;
 std::uint32_t ostimSignalThread=0;
 std::uint64_t ostimSignalEpoch=0;
-
+bool slSignalActive=false;
+bool slFirstStageSeen=false;
+constexpr std::int64_t kPPlusReadyTTLms=60000;
+std::array<std::int64_t, NSTSexLab::kSlotLocalIDs.size()> slPPlusReadyAtMs{};
+std::uint32_t slSignalThread=0;
+std::uint64_t slSignalEpoch=0;
+std::vector<std::uint32_t> slRegisteredRoster;
+std::uint64_t slRegisteredRosterEpoch=0;
+bool SexLabCandidateMatches(std::uint32_t thread,std::uint64_t epoch) {
+    std::scoped_lock lock(callbackMutex);
+    return slSignalActive && slSignalThread==thread && slSignalEpoch==epoch;
+}
+bool SceneSignalMatches(std::uint32_t thread, std::uint64_t epoch) {
+    std::scoped_lock lock(callbackMutex);
+    if (pendingFramework.load()==Framework::kOStim)
+        return ostimSignalActive && ostimSignalThread==thread && ostimSignalEpoch==epoch;
+    if (pendingFramework.load()==Framework::kSexLab)
+        return slSignalActive && slSignalThread==thread && slSignalEpoch==epoch;
+    return false;
+}
+int CurrentStartDeadlineMs() {
+    if (pendingFramework.load()!=Framework::kSexLab) return maxStartAgeMs.load();
+    return slSelectedImplementation.load()==SexLabImplementation::kPPlus ? kPPlusMaxStartAgeMs : sexLabMaxStartAgeMs.load();
+}
+int CurrentMinPoseAgeMs() {
+    if (pendingFramework.load()!=Framework::kSexLab) return minPoseAgeMs.load();
+    return slSelectedImplementation.load()==SexLabImplementation::kPPlus ?
+        NSTPPlusPose::kEarliestCommitAgeMs : sexLabMinPoseAgeMs.load();
+}
+bool IsPPlusPendingPose() {
+    return pendingFramework.load()==Framework::kSexLab &&
+        slSelectedImplementation.load()==SexLabImplementation::kPPlus;
+}
 RE::NiMatrix3 Identity() {
     RE::NiMatrix3 out{};
     out.entry[0][0] = out.entry[1][1] = out.entry[2][2] = 1.0f;
@@ -318,7 +381,7 @@ TerrainTilt ProbeIndoorSurface(RE::Actor* actor, const RE::NiMatrix3& parentWorl
         pick.rayInput.from=RE::hkVector4(origin.x*scale,origin.y*scale,startZ*scale,0.f);
         pick.rayInput.to=RE::hkVector4(origin.x*scale,origin.y*scale,endZ*scale,0.f);
 
-        pick.rayInput.filterInfo = static_cast<std::uint32_t>(RE::COL_LAYER::kLOS);
+        pick.rayInput.filterInfo.SetCollisionLayer(RE::COL_LAYER::kLOS);
         pick.rayOutput.Reset();
         const auto rayStart=SteadyClock::now();
         const bool picked=world->PickObject(pick);
@@ -625,7 +688,8 @@ struct MultiProbeState {
     std::uint32_t thread{0}, attempts{0}, stable{0};
     std::uint64_t epoch{0}, initialNodeSerial{0};
     bool everAligned{false}, committed{false};
-    MultiPoseSample qualified{},last{};
+    MultiPoseSample qualified{},last{},pplusAnchor{};
+    NSTPPlusPose::StabilityWindow pplusWindow{};
 };
 MultiProbeState multiProbe{};
 void ClearMulti() {
@@ -1136,6 +1200,8 @@ struct PoseProbeState {
     std::uint32_t attempts{0}, stableSamples{0};
     PoseSample qualified{};
     PoseSample lastObserved{};
+    PoseSample pplusAnchor{};
+    NSTPPlusPose::StabilityWindow pplusWindow{};
     bool everAligned{false};
     bool committed{false};
     RE::NiMatrix3 commitParentA{}, commitParentB{};
@@ -1150,7 +1216,8 @@ struct SoloPoseSample {
 struct SoloPoseProbeState {
     std::uint64_t epoch{}, lastNodeSerial{};
     std::uint32_t thread{}, attempts{}, stable{};
-    SoloPoseSample qualified{},last{};
+    SoloPoseSample qualified{},last{},pplusAnchor{};
+    NSTPPlusPose::StabilityWindow pplusWindow{};
     bool committed{};
 };
 SoloPoseProbeState soloProbe{};
@@ -1195,8 +1262,34 @@ TMSPoseWakeTimer& SyncWakeTimer() {
     });
     return timer;
 }
+TMSPoseWakeTimer& PPlusPostCommitWakeTimer() {
+    static TMSPoseWakeTimer timer([](std::uint32_t tid, std::uint64_t epoch) {
+        EnqueueGameTask([tid,epoch] {
+            if (!activeSession.load() || !pairApplied.load() ||
+                activeFramework.load()!=Framework::kSexLab ||
+                slSelectedImplementation.load()!=SexLabImplementation::kPPlus ||
+                activeThread.load()!=tid || activeStartEpoch.load()!=epoch ||
+                eventEpoch.load()!=epoch) return;
+            spdlog::debug("[SexLabPPlus] LATE_RECHECK thread={} epoch={} ageMs={} safety=SYNC_GUARD_ONLY",
+                tid,epoch,SignalAgeMs());
+            if (soloProbe.committed) SyncSoloOnGameThread(tid,epoch);
+            else if (multiProbe.committed) SyncMultiOnGameThread(tid,epoch);
+            else if (poseProbe.committed) SyncPairOnGameThread(tid,epoch);
+        });
+    });
+    return timer;
+}
+void ArmPPlusPostCommitCheck(std::uint32_t tid, std::uint64_t epoch) {
+    if (!IsPPlusPendingPose() || !activeSession.load() || !pairApplied.load() ||
+        !syncGuardEnabled.load() || graphAuditOnly.load() || auditOnlyActive.load()) return;
+    const auto delay=NSTPPlusPose::LateCheckDelayMs(SignalAgeMs());
+    spdlog::debug("[SexLabPPlus] EARLY_COMMIT_GUARD thread={} epoch={} checkInMs={} targetAgeMs={}",
+        tid,epoch,delay,NSTPPlusPose::kLateCheckAtMs);
+    PPlusPostCommitWakeTimer().Arm(tid,epoch,std::chrono::milliseconds(delay));
+}
+
 void SchedulePoseProbe(std::uint32_t tid, std::uint64_t epoch) {
-    const auto delay = std::chrono::milliseconds(poseSampleSpacingMs.load());
+    const auto delay = std::chrono::milliseconds(CurrentPoseSpacingMs());
     PoseWakeTimer().Arm(tid, epoch, delay);
 }
 
@@ -1238,13 +1331,12 @@ bool PoseTokenLive(std::uint32_t thread,std::uint64_t epoch) {
     if (!epoch || fatalGraphFault.load() || eventEpoch.load()!=epoch ||
         pendingStartEpoch.load()!=epoch || pendingThread.load()!=thread ||
         activeSession.load() || solo.valid || pair[0].valid || pair[1].valid || MultiHasState()) return false;
-    std::scoped_lock lock(callbackMutex);
-    return ostimSignalActive && ostimSignalEpoch==epoch && ostimSignalThread==thread;
+    return SceneSignalMatches(thread,epoch);
 }
 void ProbePoseOnGameThread(std::uint32_t tid,std::uint64_t epoch) {
     if (!PoseTokenLive(tid,epoch) || poseProbe.epoch!=epoch || poseProbe.thread!=tid) return;
     const auto age=SignalAgeMs();
-    if (age<0 || age>maxStartAgeMs.load() || poseProbe.attempts>=kMaxPoseTaskAttempts) {
+    if (age<0 || age>CurrentStartDeadlineMs() || poseProbe.attempts>=kMaxPoseTaskAttempts) {
         const char* reason=poseProbe.attempts>=kMaxPoseTaskAttempts ? "TASK_BUDGET" : "DEADLINE";
         spdlog::warn("[PoseGate] SKIP_UNSETTLED thread={} epoch={} reason={} elapsedMs={} tries={} stable={} gap={:.3f} nodeDelta={} NO_GRAPH_WRITES",
             tid,epoch,reason,age,poseProbe.attempts,poseProbe.stableSamples,
@@ -1263,11 +1355,12 @@ void ProbePoseOnGameThread(std::uint32_t tid,std::uint64_t epoch) {
         tid,epoch,age,poseProbe.attempts,
         previous.valid ? current.atMs-previous.atMs : -1,
         current.valid,current.valid ? current.rootGap : -1.f,
-        current.valid && current.rootGap<=maxUnsettledRootGap.load(),poseProbe.stableSamples);
+        current.valid && (pendingFramework.load()==Framework::kSexLab ? current.rootGap<=kMaxPairDistance :
+            current.rootGap<=maxUnsettledRootGap.load()),poseProbe.stableSamples);
     if (poseProbe.attempts==1) {
         spdlog::debug("[PoseGate] PRE_ALIGN thread={} epoch={} elapsedMs={} valid={} neutralGap={:.3f} maxGap={:.1f} nodeSerial={}",
             tid,epoch,age,current.valid,current.valid?current.rootGap:-1.f,
-            maxUnsettledRootGap.load(),nativeNodeSerial.load());
+            pendingFramework.load()==Framework::kSexLab ? kMaxPairDistance : maxUnsettledRootGap.load(),nativeNodeSerial.load());
         Timeline("PRE_ALIGN",tid,epoch);
     }
     if (current.valid && poseProbe.lastObserved.valid) {
@@ -1280,14 +1373,31 @@ void ProbePoseOnGameThread(std::uint32_t tid,std::uint64_t epoch) {
         }
     }
     if (current.valid) poseProbe.lastObserved=current;
-    const bool aligned=current.valid && current.rootGap<=maxUnsettledRootGap.load();
+    const bool sexLabStage=pendingFramework.load()==Framework::kSexLab;
+    const bool aligned=current.valid && (sexLabStage ? current.rootGap<=kMaxPairDistance :
+        current.rootGap<=maxUnsettledRootGap.load());
     if (aligned && !poseProbe.everAligned) {
         poseProbe.everAligned=true;
         spdlog::debug("[PoseGate] POST_ALIGN thread={} epoch={} elapsedMs={} gap={:.3f} nodeDelta={}",
             tid,epoch,age,current.rootGap,nativeNodeSerial.load()-poseProbe.initialNodeSerial);
         Timeline("POST_ALIGN",tid,epoch);
     }
-    if (!aligned) {
+    const bool pplus=IsPPlusPendingPose();
+    if (pplus) {
+        if (!aligned) {
+            poseProbe.stableSamples=0;
+            poseProbe.qualified={};
+            poseProbe.pplusAnchor={};
+            poseProbe.pplusWindow.Reset();
+        } else {
+            const bool unchanged=poseProbe.qualified.valid && poseProbe.pplusAnchor.valid &&
+                SimilarPose(current,poseProbe.qualified) && SimilarPose(current,poseProbe.pplusAnchor);
+            if (!unchanged) poseProbe.pplusAnchor=current;
+            poseProbe.pplusWindow.Observe(current.atMs,unchanged);
+            poseProbe.stableSamples=poseProbe.pplusWindow.samples;
+            poseProbe.qualified=current;
+        }
+    } else if (!aligned) {
         poseProbe.stableSamples=0;
         poseProbe.qualified={};
     } else if (!poseProbe.qualified.valid) {
@@ -1297,7 +1407,11 @@ void ProbePoseOnGameThread(std::uint32_t tid,std::uint64_t epoch) {
         poseProbe.stableSamples=SimilarPose(current,poseProbe.qualified) ? poseProbe.stableSamples+1 : 1;
         poseProbe.qualified=current;
     }
-    if (aligned && poseProbe.stableSamples>=2 && age>=minPoseAgeMs.load()) {
+    const bool dynamicReady=!pplus || poseProbe.pplusWindow.Ready(age,current.atMs);
+    if (pplus && dynamicReady) spdlog::debug(
+        "[SexLabPPlus] DYNAMIC_READY thread={} epoch={} ageMs={} holdMs={} samples={} event=COMMIT_ALLOWED",
+        tid,epoch,age,poseProbe.pplusWindow.HoldMs(current.atMs),poseProbe.stableSamples);
+    if (aligned && poseProbe.stableSamples>=2 && age>=CurrentMinPoseAgeMs() && dynamicReady) {
         spdlog::debug("[PoseGate] POSE_STABLE thread={} epoch={} elapsedMs={} attempts={} samples={} neutralGap={:.3f} nodeDelta={}",
             tid,epoch,age,poseProbe.attempts,poseProbe.stableSamples,current.rootGap,
             nativeNodeSerial.load()-poseProbe.initialNodeSerial);
@@ -1308,11 +1422,11 @@ void ProbePoseOnGameThread(std::uint32_t tid,std::uint64_t epoch) {
             pendingStartEpoch.store(0);
             activeStartEpoch.store(epoch);
             activeThread.store(tid);
-            activeFramework.store(Framework::kOStim);
+            activeFramework.store(pendingFramework.load());
             if (auditOnlyActive.load()) {
                 poseProbe.committed=false;
                 activeSession.store(true);
-                spdlog::debug("[SceneStart] CONTROL_ONLY framework=OStim thread={} epoch={} graphWrites=NONE",tid,epoch);
+                spdlog::debug("[SceneStart] CONTROL_ONLY framework={} thread={} epoch={} graphWrites=NONE",FrameworkName(activeFramework.load()),tid,epoch);
             } else {
                 poseProbe.commitParentA=pair[0].npcParent->world.rotate;
                 poseProbe.commitParentB=pair[1].npcParent->world.rotate;
@@ -1322,6 +1436,7 @@ void ProbePoseOnGameThread(std::uint32_t tid,std::uint64_t epoch) {
                 spdlog::info("[Stage] APPLIED thread={} actors=2 pitch={:.2f} roll={:.2f}",
                     tid,appliedPitch.load(),appliedRoll.load());
                 if (localAuditEnabled.load()) LocalAuditWakeTimer().Arm(tid,epoch,std::chrono::milliseconds(localAuditDelayMs.load()));
+                ArmPPlusPostCommitCheck(tid,epoch);
             }
         } else {
             pendingStartEpoch.store(0);
@@ -1356,7 +1471,7 @@ bool SimilarSoloPose(const SoloPoseSample& a,const SoloPoseSample& b) {
 void ProbeSoloPoseOnGameThread(std::uint32_t tid,std::uint64_t epoch) {
     if (!PoseTokenLive(tid,epoch) || soloProbe.epoch!=epoch || soloProbe.thread!=tid) return;
     const auto age=SignalAgeMs();
-    if (age<0 || age>maxStartAgeMs.load() || soloProbe.attempts>=kMaxPoseTaskAttempts) {
+    if (age<0 || age>CurrentStartDeadlineMs() || soloProbe.attempts>=kMaxPoseTaskAttempts) {
         spdlog::warn("[SoloPoseGate] SKIP_UNSETTLED thread={} epoch={} ageMs={} attempts={} stable={} NO_GRAPH_WRITES",
             tid,epoch,age,soloProbe.attempts,soloProbe.stable);
         PoseWakeTimer().Cancel();
@@ -1368,12 +1483,27 @@ void ProbeSoloPoseOnGameThread(std::uint32_t tid,std::uint64_t epoch) {
     const auto sample=ReadSoloPose();
     const auto serial=nativeNodeSerial.load();
 
-    if (serial!=soloProbe.lastNodeSerial) {
+    const bool nodeChanged=serial!=soloProbe.lastNodeSerial;
+    if (nodeChanged) {
         soloProbe.stable=0;
         soloProbe.qualified={};
         soloProbe.lastNodeSerial=serial;
     }
-    if (!sample.valid) {
+    const bool pplus=IsPPlusPendingPose();
+    if (pplus) {
+        if (!sample.valid || nodeChanged) {
+            soloProbe.pplusWindow.Reset();
+            soloProbe.pplusAnchor={};
+            soloProbe.stable=0;
+        } else {
+            const bool unchanged=soloProbe.qualified.valid && soloProbe.pplusAnchor.valid &&
+                SimilarSoloPose(sample,soloProbe.qualified) && SimilarSoloPose(sample,soloProbe.pplusAnchor);
+            if (!unchanged) soloProbe.pplusAnchor=sample;
+            soloProbe.pplusWindow.Observe(sample.atMs,unchanged);
+            soloProbe.stable=soloProbe.pplusWindow.samples;
+            soloProbe.qualified=sample;
+        }
+    } else if (!sample.valid) {
         soloProbe.stable=0;
         soloProbe.qualified={};
     } else if (!soloProbe.qualified.valid) {
@@ -1386,8 +1516,12 @@ void ProbeSoloPoseOnGameThread(std::uint32_t tid,std::uint64_t epoch) {
     soloProbe.last=sample;
     spdlog::debug("[SoloPoseGate] SAMPLE thread={} epoch={} ageMs={} valid={} stable={} nodeSerial={}",
         tid,epoch,age,sample.valid,soloProbe.stable,serial);
-    const auto minAge=std::max<std::int64_t>(64,minPoseAgeMs.load());
-    if (soloProbe.stable>=2 && age>=minAge) {
+    const auto minAge=std::max<std::int64_t>(64,CurrentMinPoseAgeMs());
+    const bool dynamicReady=!pplus || soloProbe.pplusWindow.Ready(age,sample.atMs);
+    if (pplus && dynamicReady) spdlog::debug(
+        "[SexLabPPlus] DYNAMIC_READY thread={} epoch={} ageMs={} holdMs={} samples={} actors=1",
+        tid,epoch,age,soloProbe.pplusWindow.HoldMs(sample.atMs),soloProbe.stable);
+    if (soloProbe.stable>=2 && age>=minAge && dynamicReady) {
         spdlog::debug("[SoloPoseGate] STABLE thread={} epoch={} ageMs={} samples={} nodeSerial={}",
             tid,epoch,age,soloProbe.stable,serial);
         PoseWakeTimer().Cancel();
@@ -1395,13 +1529,14 @@ void ProbeSoloPoseOnGameThread(std::uint32_t tid,std::uint64_t epoch) {
             pendingStartEpoch.store(0);
             activeStartEpoch.store(epoch);
             activeThread.store(tid);
-            activeFramework.store(Framework::kOStim);
+            activeFramework.store(pendingFramework.load());
             soloProbe.committed=!auditOnlyActive.load();
             activeSession.store(true);
             if (soloProbe.committed) {
                 PublishNSTInterop(tid,epoch);
                 if (localAuditEnabled.load())
                     LocalAuditWakeTimer().Arm(tid,epoch,std::chrono::milliseconds(localAuditDelayMs.load()));
+                ArmPPlusPostCommitCheck(tid,epoch);
             }
             if (soloProbe.committed)
                 spdlog::info("[Stage] APPLIED thread={} actors=1 pitch={:.2f} roll={:.2f}",
@@ -1424,7 +1559,7 @@ void BeginSoloPoseProbe(std::uint32_t tid,std::uint64_t epoch) {
     soloProbe.epoch=epoch;
     soloProbe.lastNodeSerial=nativeNodeSerial.load();
     spdlog::debug("[SoloPoseGate] BEGIN thread={} epoch={} minAgeMs={} spacingMs={} deadlineMs={} noWritesBeforeStable=true",
-        tid,epoch,std::max<std::int64_t>(64,minPoseAgeMs.load()),poseSampleSpacingMs.load(),maxStartAgeMs.load());
+        tid,epoch,std::max<std::int64_t>(64,CurrentMinPoseAgeMs()),CurrentPoseSpacingMs(),CurrentStartDeadlineMs());
     ProbeSoloPoseOnGameThread(tid,epoch);
 }
 void BeginPoseProbe(std::uint32_t tid, std::uint64_t epoch, std::uint32_t partner) {
@@ -1434,8 +1569,9 @@ void BeginPoseProbe(std::uint32_t tid, std::uint64_t epoch, std::uint32_t partne
     poseProbe.thread=tid;
     poseProbe.partner=partner;
     poseProbe.initialNodeSerial=nativeNodeSerial.load();
-    spdlog::debug("[PoseGate] BEGIN thread={} epoch={} minAgeMs={} sampleSpacingMs={} maxGap={:.1f} deadlineMs={} noWritesBeforeStable=true",
-        tid,epoch,minPoseAgeMs.load(),poseSampleSpacingMs.load(),maxUnsettledRootGap.load(),maxStartAgeMs.load());
+    spdlog::debug("[PoseGate] BEGIN framework={} thread={} epoch={} minAgeMs={} sampleSpacingMs={} maxGap={:.1f} deadlineMs={} noWritesBeforeStable=true",
+        FrameworkName(pendingFramework.load()),tid,epoch,CurrentMinPoseAgeMs(),CurrentPoseSpacingMs(),
+        pendingFramework.load()==Framework::kSexLab ? kMaxPairDistance : maxUnsettledRootGap.load(),CurrentStartDeadlineMs());
     ProbePoseOnGameThread(tid,epoch);
 }
 
@@ -1469,7 +1605,7 @@ bool SimilarMultiPose(const MultiPoseSample& a,const MultiPoseSample& b) {
 }
 void PublishNSTInterop(std::uint32_t tid, std::uint64_t epoch) {
 
-    if (!activeSession.load() || activeFramework.load()!=Framework::kOStim ||
+    if (!activeSession.load() || activeFramework.load()==Framework::kNone ||
         activeThread.load()!=tid || activeStartEpoch.load()!=epoch ||
         eventEpoch.load()!=epoch || auditOnlyActive.load() || graphAuditOnly.load() ||
         !pairApplied.load() || syncFailClosed || multiFailClosed) return;
@@ -1499,13 +1635,12 @@ bool MultiProbeTokenLive(std::uint32_t tid,std::uint64_t epoch) {
     if (!epoch || eventEpoch.load()!=epoch || pendingStartEpoch.load()!=epoch ||
         pendingThread.load()!=tid || activeSession.load() || fatalGraphFault.load() ||
         multiCount<3 || multiCount>kMaxActors || pair[0].valid || pair[1].valid) return false;
-    std::scoped_lock lock(callbackMutex);
-    return ostimSignalActive && ostimSignalThread==tid && ostimSignalEpoch==epoch;
+    return SceneSignalMatches(tid,epoch);
 }
 void ProbeMultiPoseOnGameThread(std::uint32_t tid,std::uint64_t epoch) {
     if (!MultiProbeTokenLive(tid,epoch) || multiProbe.epoch!=epoch || multiProbe.thread!=tid) return;
     const auto age=SignalAgeMs();
-    if (age<0 || age>maxStartAgeMs.load() || multiProbe.attempts>=kMaxPoseTaskAttempts) {
+    if (age<0 || age>CurrentStartDeadlineMs() || multiProbe.attempts>=kMaxPoseTaskAttempts) {
         spdlog::warn("[MultiPoseGate] SKIP_UNSETTLED thread={} epoch={} ageMs={} attempts={} stable={} maxGap={:.2f}",
             tid,epoch,age,multiProbe.attempts,multiProbe.stable,
             multiProbe.last.valid?multiProbe.last.maxGap:-1.f);
@@ -1516,7 +1651,8 @@ void ProbeMultiPoseOnGameThread(std::uint32_t tid,std::uint64_t epoch) {
     }
     ++multiProbe.attempts;
     const auto current=ReadMultiPose();
-    const bool aligned=current.valid && current.maxGap<=128.f;
+    const bool aligned=current.valid && current.maxGap<=
+        (pendingFramework.load()==Framework::kSexLab ? kMaxPairDistance : 128.f);
     spdlog::debug("[MultiPoseGate] SAMPLE thread={} epoch={} ageMs={} tries={} actors={} valid={} maxGap={:.3f} aligned={} stable={}",
         tid,epoch,age,multiProbe.attempts,multiCount,current.valid,current.valid?current.maxGap:-1.f,
         aligned,multiProbe.stable);
@@ -1524,7 +1660,22 @@ void ProbeMultiPoseOnGameThread(std::uint32_t tid,std::uint64_t epoch) {
         multiProbe.everAligned=true;
         spdlog::debug("[MultiPoseGate] POST_ALIGN thread={} epoch={} maxGap={:.3f}",tid,epoch,current.maxGap);
     }
-    if (!aligned) {
+    const bool pplus=IsPPlusPendingPose();
+    if (pplus) {
+        if (!aligned) {
+            multiProbe.stable=0;
+            multiProbe.qualified={};
+            multiProbe.pplusAnchor={};
+            multiProbe.pplusWindow.Reset();
+        } else {
+            const bool unchanged=multiProbe.qualified.valid && multiProbe.pplusAnchor.valid &&
+                SimilarMultiPose(current,multiProbe.qualified) && SimilarMultiPose(current,multiProbe.pplusAnchor);
+            if (!unchanged) multiProbe.pplusAnchor=current;
+            multiProbe.pplusWindow.Observe(current.atMs,unchanged);
+            multiProbe.stable=multiProbe.pplusWindow.samples;
+            multiProbe.qualified=current;
+        }
+    } else if (!aligned) {
         multiProbe.stable=0;
         multiProbe.qualified={};
     } else if (!multiProbe.qualified.valid) {
@@ -1535,7 +1686,11 @@ void ProbeMultiPoseOnGameThread(std::uint32_t tid,std::uint64_t epoch) {
         multiProbe.qualified=current;
     }
     multiProbe.last=current;
-    if (aligned && multiProbe.stable>=2 && age>=minPoseAgeMs.load()) {
+    const bool dynamicReady=!pplus || multiProbe.pplusWindow.Ready(age,current.atMs);
+    if (pplus && dynamicReady) spdlog::debug(
+        "[SexLabPPlus] DYNAMIC_READY thread={} epoch={} ageMs={} holdMs={} samples={} actors={}",
+        tid,epoch,age,multiProbe.pplusWindow.HoldMs(current.atMs),multiProbe.stable,multiCount);
+    if (aligned && multiProbe.stable>=2 && age>=CurrentMinPoseAgeMs() && dynamicReady) {
         const auto count=multiCount;
         spdlog::debug("[MultiPoseGate] STABLE thread={} epoch={} ageMs={} actors={} maxGap={:.3f}",
             tid,epoch,age,count,current.maxGap);
@@ -1544,7 +1699,7 @@ void ProbeMultiPoseOnGameThread(std::uint32_t tid,std::uint64_t epoch) {
             pendingStartEpoch.store(0);
             activeStartEpoch.store(epoch);
             activeThread.store(tid);
-            activeFramework.store(Framework::kOStim);
+            activeFramework.store(pendingFramework.load());
             activeSession.store(true);
             multiProbe.committed=!auditOnlyActive.load();
             PublishNSTInterop(tid,epoch);
@@ -1555,6 +1710,7 @@ void ProbeMultiPoseOnGameThread(std::uint32_t tid,std::uint64_t epoch) {
                 spdlog::debug("[SceneStart] MULTI_CONTROL_ONLY thread={} epoch={} actors={}",tid,epoch,count);
             if (localAuditEnabled.load() && !auditOnlyActive.load())
                 LocalAuditWakeTimer().Arm(tid,epoch,std::chrono::milliseconds(localAuditDelayMs.load()));
+            ArmPPlusPostCommitCheck(tid,epoch);
         } else {
             spdlog::warn("[MultiPoseGate] COMMIT_ABORT thread={} epoch={} safeSkip=true",tid,epoch);
             pendingStartEpoch.store(0);
@@ -1569,8 +1725,9 @@ void BeginMultiPoseProbe(std::uint32_t tid,std::uint64_t epoch) {
     multiProbe.thread=tid;
     multiProbe.epoch=epoch;
     multiProbe.initialNodeSerial=nativeNodeSerial.load();
-    spdlog::debug("[MultiPoseGate] BEGIN thread={} epoch={} actors={} maxGap=128 deadlineMs={} noWritesBeforeStable=true",
-        tid,epoch,multiCount,maxStartAgeMs.load());
+    spdlog::debug("[MultiPoseGate] BEGIN framework={} thread={} epoch={} actors={} maxGap={:.0f} deadlineMs={} noWritesBeforeStable=true",
+        FrameworkName(pendingFramework.load()),tid,epoch,multiCount,
+        pendingFramework.load()==Framework::kSexLab ? kMaxPairDistance : 128.f,CurrentStartDeadlineMs());
     ProbeMultiPoseOnGameThread(tid,epoch);
 }
 
@@ -1599,21 +1756,25 @@ void StartOnGameThread(Framework framework, std::uint32_t tid, std::uint32_t sen
         spdlog::debug("[SceneStart] CANCEL_OR_BUSY framework={} thread={} epoch={}",FrameworkName(framework),tid,epoch);
         return;
     }
-    if (framework==Framework::kOStim && !autoTerrainEnabled.load()) {
-        spdlog::debug("[SceneStart] SKIP_NST_DISABLED thread={} epoch={} NO_GRAPH_WRITES",tid,epoch);
-
+    if (!autoTerrainEnabled.load()) {
+        spdlog::debug("[SceneStart] SKIP_DISABLED framework={} thread={} epoch={} NO_GRAPH_WRITES",FrameworkName(framework),tid,epoch);
         return;
     }
-    if (framework!=Framework::kOStim) {
-
-        spdlog::debug("[SceneStart] SL_BRIDGE_NOT_IMPLEMENTED; skip without actor list sender={:08X}",senderID);
-
-        return;
-    }
+    pendingFramework.store(framework);
     pendingStartEpoch.store(epoch);
     pendingThread.store(tid);
     Timeline("START_TASK",tid,epoch);
     if (!WithinStartDeadline(tid,epoch,"start-task")) { pendingStartEpoch.store(0); return; }
+    if (framework==Framework::kSexLab) {
+        if (nativeRoster.empty()) {
+            pendingStartEpoch.store(0);
+            spdlog::warn("[SexLab] SKIP_BAD_ROSTER tid={} questSender={:08X} actors=0",tid,senderID);
+            return;
+        }
+        spdlog::debug("[SexLab] ACTORS_READY tid={} count={} sender={:08X}",tid,nativeRoster.size(),senderID);
+        AcceptActorsOnGameThread(tid,epoch,std::move(nativeRoster),"",true);
+        return;
+    }
     if (nativeAPIReady.load()) {
 
         if (nativeRoster.empty()) {
@@ -1657,17 +1818,14 @@ void AcceptActorsOnGameThread(std::uint32_t tid,std::uint64_t epoch,std::vector<
         spdlog::debug("[Bridge] STALE actor report thread={} epoch={} current={} pending={}",tid,epoch,eventEpoch.load(),pendingStartEpoch.load());
         return;
     }
-    {
-        std::scoped_lock lock(callbackMutex);
-        if (!ostimSignalActive || ostimSignalThread!=tid || ostimSignalEpoch!=epoch) {
-            spdlog::debug("[Bridge] CLOSED event thread={} epoch={}",tid,epoch);
-            return;
-        }
+    if (!SceneSignalMatches(tid,epoch)) {
+        spdlog::debug("[Bridge] CLOSED event framework={} thread={} epoch={}",FrameworkName(pendingFramework.load()),tid,epoch);
+        return;
     }
 
     if (activeSession.load() || solo.valid || pair[0].valid || pair[1].valid || MultiHasState()) return;
     if (!WithinStartDeadline(tid,epoch,"roster-to-pose-probe")) { pendingStartEpoch.store(0); return; }
-    spdlog::debug("[Roster] ACTORS source={} thread={} count={}",fromNative?"LegacyThreads":"Papyrus",tid,ids.size());
+    spdlog::debug("[Roster] ACTORS source={} thread={} count={}",(pendingFramework.load()==Framework::kSexLab?"SexLabAliases":(fromNative?"LegacyThreads":"Papyrus")),tid,ids.size());
     for (std::size_t i=0;i<ids.size();++i) spdlog::debug("[Bridge] actorPosition={} ref={:08X}",i,ids[i]);
     if (ids.empty() || ids.size()>kMaxActors ||
         std::count(ids.begin(),ids.end(),kPlayerID)!=1 ||
@@ -1699,7 +1857,7 @@ void AcceptActorsOnGameThread(std::uint32_t tid,std::uint64_t epoch,std::vector<
             }
         }
         spdlog::debug("[SceneStart] BEGIN_SOLO thread={} epoch={} actor={:08X} source={} virtualStage=true",
-            tid,epoch,kPlayerID,fromNative?"LegacyThreads":"PapyrusOThread");
+            tid,epoch,kPlayerID,(pendingFramework.load()==Framework::kSexLab?"SexLabAliases":(fromNative?"LegacyThreads":"PapyrusOThread")));
         BeginSoloPoseProbe(tid,epoch);
         return;
     }
@@ -1715,7 +1873,7 @@ void AcceptActorsOnGameThread(std::uint32_t tid,std::uint64_t epoch,std::vector<
         for (auto id:ids) if (id!=kPlayerID) multiRoster[slot++]=id;
         multiCount=ids.size();
         spdlog::debug("[SceneStart] BEGIN_MULTI thread={} epoch={} actorCount={} source={} playerFirst=true",
-            tid,epoch,multiCount,fromNative?"LegacyThreads":"PapyrusOThread");
+            tid,epoch,multiCount,(pendingFramework.load()==Framework::kSexLab?"SexLabAliases":(fromNative?"LegacyThreads":"PapyrusOThread")));
         BeginMultiPoseProbe(tid,epoch);
         return;
     }
@@ -1730,8 +1888,8 @@ void AcceptActorsOnGameThread(std::uint32_t tid,std::uint64_t epoch,std::vector<
         }
     }
     actorBID.store(other);
-    spdlog::debug("[SceneStart] BEGIN framework=OStim thread={} epoch={} A={:08X} B={:08X} source={}",
-        tid,epoch,kPlayerID,other,fromNative?"LegacyThreads":"PapyrusOThread");
+    spdlog::debug("[SceneStart] BEGIN framework={} thread={} epoch={} A={:08X} B={:08X} source={}",
+        FrameworkName(pendingFramework.load()),tid,epoch,kPlayerID,other,(pendingFramework.load()==Framework::kSexLab?"SexLabAliases":(fromNative?"LegacyThreads":"PapyrusOThread")));
     BeginPoseProbe(tid,epoch,other);
 }
 void ReportActors(RE::StaticFunctionTag*,std::int32_t tid,std::int32_t epoch,std::vector<RE::Actor*> actors,RE::BSFixedString furnitureType) {
@@ -1761,13 +1919,14 @@ bool RegisterPapyrus(RE::BSScript::IVirtualMachine* vm) {
     return true;
 }
 void EndOnGameThread(Framework framework, std::uint32_t tid, std::uint64_t epoch) {
-    if (framework==Framework::kOStim && activeThread.load()==tid) RevokeNSTInterop("END_TASK");
+    if (activeFramework.load()==framework && activeThread.load()==tid) RevokeNSTInterop("END_TASK");
     if (framework==Framework::kOStim && furnitureRefID.load() &&
         (activeThread.load()==tid || pendingThread.load()==tid))
         ReadFurnitureOnGameThread(tid,furnitureRefID.load(),"END");
 
-    if (framework==Framework::kOStim && pendingThread.load()==tid) {
+    if (pendingFramework.load()==framework && pendingThread.load()==tid) {
         pendingStartEpoch.store(0);
+        if (!activeSession.load()) pendingFramework.store(Framework::kNone);
         if (!activeSession.load()) {
             actorBID.store(0);
             soloProbe={};
@@ -1776,7 +1935,7 @@ void EndOnGameThread(Framework framework, std::uint32_t tid, std::uint64_t epoch
         }
     }
     if (!activeSession.load() || activeFramework.load()!=framework ||
-        (framework==Framework::kOStim && tid!=activeThread.load()) ||
+        tid!=activeThread.load() ||
         epoch<activeStartEpoch.load()) {
         spdlog::debug("[SceneEnd] IGNORE_OR_PENDING framework={} thread={} active={} epoch={}",
             FrameworkName(framework),tid,activeSession.load(),epoch);
@@ -1786,6 +1945,7 @@ void EndOnGameThread(Framework framework, std::uint32_t tid, std::uint64_t epoch
     spdlog::debug("[SceneEnd] BEGIN framework={} thread={} NPC.local restore",FrameworkName(framework),tid);
     LocalAuditWakeTimer().Cancel();
     SyncWakeTimer().Cancel();
+    PPlusPostCommitWakeTimer().Cancel();
     furnitureRefID.store(0);
     const bool wasAuditOnly=auditOnlyActive.load();
     const auto endingActorCount=soloProbe.committed ? 1u :
@@ -1806,6 +1966,7 @@ void EndOnGameThread(Framework framework, std::uint32_t tid, std::uint64_t epoch
         activeFramework.store(Framework::kNone);
         activeThread.store(0);
         activeStartEpoch.store(0);
+        pendingFramework.store(Framework::kNone);
         actorBID.store(0);
         soloProbe={};
         if (!wasAuditOnly)
@@ -1862,7 +2023,7 @@ void SoloFailClose(const char* reason) {
 }
 void SyncSoloOnGameThread(std::uint32_t tid,std::uint64_t epoch) {
     if (!syncGuardEnabled.load() || soloFailClosed || !soloApplied.load() ||
-        !activeSession.load() || activeFramework.load()!=Framework::kOStim ||
+        !activeSession.load() || activeFramework.load()==Framework::kNone ||
         activeThread.load()!=tid || activeStartEpoch.load()!=epoch ||
         eventEpoch.load()!=epoch || !soloProbe.committed) return;
     const auto st=ReadCarrierState(solo);
@@ -1940,7 +2101,7 @@ void SyncFailClose(const char* reason) {
 void SyncPairOnGameThread(std::uint32_t tid, std::uint64_t epoch) {
     if (!syncGuardEnabled.load() || syncFailClosed ||
         !activeSession.load() || !pairApplied.load() ||
-        activeFramework.load()!=Framework::kOStim ||
+        activeFramework.load()==Framework::kNone ||
         activeThread.load()!=tid || activeStartEpoch.load()!=epoch ||
         eventEpoch.load()!=epoch || !poseProbe.committed)
         return;
@@ -2056,7 +2217,7 @@ void MultiFailClose(const char* reason) {
 }
 void SyncMultiOnGameThread(std::uint32_t tid,std::uint64_t epoch) {
     if (!multiEnabled.load() || !syncGuardEnabled.load() || multiFailClosed ||
-        !activeSession.load() || activeFramework.load()!=Framework::kOStim ||
+        !activeSession.load() || activeFramework.load()==Framework::kNone ||
         activeThread.load()!=tid || activeStartEpoch.load()!=epoch ||
         eventEpoch.load()!=epoch || !multiProbe.committed ||
         multiCount<3 || multiCount>kMaxActors) return;
@@ -2311,6 +2472,10 @@ void HandleOStimModEvent(std::string_view name, std::uint32_t tid, std::uint32_t
 
         if (ostimCanonicalSeen && !canonicalStart && !canonicalEnd) return;
         if (start) {
+            if (slSignalActive) {
+                spdlog::warn("[SceneEvent] OStim start ignored: SexLab player thread already owns signal");
+                return;
+            }
             if (ostimSignalActive) {
 
                 spdlog::debug("[SceneEvent] DUP_OR_PARALLEL_START name={} tid={} trackedThread={}",name,tid,ostimSignalThread);
@@ -2348,12 +2513,184 @@ void HandleOStimModEvent(std::string_view name, std::uint32_t tid, std::uint32_t
     });
     if (doEnd) EnqueueGameTask([=]{EndOnGameThread(Framework::kOStim,actualID,epoch);});
 }
-void HandleSexLabModEvent(std::string_view name,std::uint32_t senderID) {
-    if (!sexLabEnabled.load()) return;
-    if (name!="AnimationStart" && name!="AnimationEnd" &&
-        name!="HookAnimationStart" && name!="HookAnimationEnd") return;
+void RejectSexLabCandidate(std::uint32_t tid,std::uint64_t epoch,const char* why) {
+    std::scoped_lock lock(callbackMutex);
+    if (!slSignalActive || slSignalThread!=tid || slSignalEpoch!=epoch) return;
+    slSignalActive=false;
+    slFirstStageSeen=false;
+    slSignalEpoch=0;
+    eventEpoch.fetch_add(1);
+    spdlog::debug("[SexLab] SKIP_CANDIDATE tid={} epoch={} reason={} noGraphWrites=true",tid,epoch,why);
+}
 
-    spdlog::debug("[SexLab] OBSERVE_ONLY event={} sender={:08X} (actor bridge not yet implemented)",name,senderID);
+void HandleSexLabPPlusReady(std::uint32_t tid, std::uint32_t senderID) {
+    std::uint64_t epoch=0;
+    bool promote=false;
+    {
+        std::scoped_lock lock(callbackMutex);
+        slPPlusReadyAtMs[tid]=NowMs();
+        if (slSignalActive && slSignalThread==tid && !slFirstStageSeen &&
+            slSelectedImplementation.load()!=SexLabImplementation::kPPlus) {
+            slSelectedImplementation.store(SexLabImplementation::kPPlus);
+            slFirstStageSeen=true;
+            signalAtMs.store(NowMs());
+            epoch=slSignalEpoch;
+            promote=true;
+        }
+    }
+    spdlog::debug("[SexLabRouter] PPLUS_READY tid={} sender={:08X} promotePending={}",tid,senderID,promote);
+    if (promote) {
+        EnqueueGameTask([tid,senderID,epoch] {
+            if (eventEpoch.load()!=epoch || !SexLabCandidateMatches(tid,epoch)) return;
+            if (pendingStartEpoch.load() || activeSession.load()) return;
+            auto roster=NSTSexLab::SnapshotActors(tid,senderID);
+            if (roster.empty() || roster.size()>kMaxActors ||
+                std::count(roster.begin(),roster.end(),kPlayerID)!=1 ||
+                std::unordered_set<std::uint32_t>(roster.begin(),roster.end()).size()!=roster.size() ||
+                (slRegisteredRosterEpoch==epoch && slRegisteredRoster!=roster)) {
+                RejectSexLabCandidate(tid,epoch,"PPLUS_LATE_READY_BAD_ROSTER");
+                return;
+            }
+            spdlog::debug("[SexLabRouter] PPLUS_LATE_PROMOTE tid={} epoch={} startSignal=AnimationStart",tid,epoch);
+            furnitureRefID.store(0);
+            StartOnGameThread(Framework::kSexLab,tid,senderID,epoch,std::move(roster));
+        });
+    }
+}
+
+void HandleSexLabModEvent(std::string_view name,std::uint32_t tid,std::uint32_t senderID) {
+    const bool start=name=="AnimationStart";
+    const bool end=name=="AnimationEnding" || name=="AnimationEnd" || name=="SSL_CLEAR";
+    const bool stageStart=name=="StageStart";
+    const bool stageChange=name=="AnimationChange" || name=="PositionChange" || name=="ActorsRelocated";
+    if (!start && !end && !stageStart && !stageChange) return;
+
+    std::uint64_t epoch=0;
+    bool doRegister=false,doBegin=false,doEnd=false,doSync=false;
+    SexLabImplementation selected=SexLabImplementation::kUnknown;
+    {
+        std::scoped_lock lock(callbackMutex);
+        if (start) {
+            if (!autoTerrainEnabled.load() || slSignalActive || ostimSignalActive) return;
+            if (activeSession.load() || pendingStartEpoch.load()) return;
+            const auto marker=slPPlusReadyAtMs[tid];
+            selected=NSTSexLabRouting::FingerprintFresh(marker,NowMs(),kPPlusReadyTTLms) ?
+                SexLabImplementation::kPPlus : SexLabImplementation::kLegacy;
+            slPPlusReadyAtMs[tid]=0;
+            slSelectedImplementation.store(selected);
+            slSignalActive=true;
+            slFirstStageSeen=(selected==SexLabImplementation::kPPlus);
+            slSignalThread=tid;
+            epoch=eventEpoch.fetch_add(1)+1;
+            slSignalEpoch=epoch;
+            signalAtMs.store(NowMs());
+            doRegister=true;
+            doBegin=(selected==SexLabImplementation::kPPlus);
+        } else if (slSignalActive && slSignalThread==tid) {
+            epoch=slSignalEpoch;
+            selected=slSelectedImplementation.load();
+            if (end) {
+                slSignalActive=false;
+                slFirstStageSeen=false;
+                slSignalEpoch=0;
+                slPPlusReadyAtMs[tid]=0;
+                eventEpoch.fetch_add(1);
+                doEnd=true;
+            } else if (stageStart && !slFirstStageSeen) {
+                slFirstStageSeen=true;
+                signalAtMs.store(NowMs());
+                doBegin=true;
+            } else if (stageStart || stageChange) {
+                doSync=true;
+            }
+        } else return;
+    }
+
+    if (doRegister) {
+        spdlog::info("[SexLabRouter] SELECT tid={} epoch={} implementation={} startNode={} evidence={}",
+            tid,epoch,SexLabImplementationName(selected),doBegin?"AnimationStart":"StageStart",
+            selected==SexLabImplementation::kPPlus?"SSL_READY_ThreadN":"LegacyFallback_NoPPlusMarker");
+        EnqueueGameTask([tid,senderID,epoch,doBegin,selected] {
+            if (eventEpoch.load()!=epoch || !SexLabCandidateMatches(tid,epoch)) return;
+            auto roster=NSTSexLab::SnapshotActors(tid,senderID);
+            if (roster.empty() || roster.size()>kMaxActors ||
+                std::count(roster.begin(),roster.end(),kPlayerID)!=1 ||
+                std::any_of(roster.begin(),roster.end(),[](auto id){return id==0;}) ||
+                std::unordered_set<std::uint32_t>(roster.begin(),roster.end()).size()!=roster.size()) {
+                spdlog::debug("[SexLab] IGNORE_NON_PLAYER_OR_INVALID tid={} actors={} (no graph writes)",tid,roster.size());
+                RejectSexLabCandidate(tid,epoch,"INVALID_START_ROSTER");
+                return;
+            }
+            slRegisteredRoster=roster;
+            slRegisteredRosterEpoch=epoch;
+            spdlog::debug("[SexLab] ACTORS_REGISTERED tid={} epoch={} count={} implementation={} waitFor={}",
+                tid,epoch,roster.size(),SexLabImplementationName(selected),doBegin?"PoseGate":"StageStart");
+            if (doBegin) {
+                furnitureRefID.store(0);
+                spdlog::debug("[SexLab] FIRST_READY tid={} epoch={} implementation=PPlus node=AnimationStart minPoseAgeMs={} policy=DYNAMIC holdMs={} minSamples={} lateCheckMs={}",
+                    tid,epoch,NSTPPlusPose::kEarliestCommitAgeMs,NSTPPlusPose::kStableHoldMs,
+                    NSTPPlusPose::kMinimumSamples,NSTPPlusPose::kLateCheckAtMs);
+                StartOnGameThread(Framework::kSexLab,tid,senderID,epoch,std::move(roster));
+            }
+        });
+    } else if (doBegin) {
+        spdlog::debug("[SexLab] FIRST_STAGE_START tid={} epoch={} implementation={} poseDeadlineReset=true",
+            tid,epoch,SexLabImplementationName(selected));
+        EnqueueGameTask([tid,senderID,epoch] {
+            if (eventEpoch.load()!=epoch || !SexLabCandidateMatches(tid,epoch)) return;
+            auto roster=NSTSexLab::SnapshotActors(tid,senderID);
+            if (roster.empty() || roster.size()>kMaxActors ||
+                std::count(roster.begin(),roster.end(),kPlayerID)!=1 ||
+                std::unordered_set<std::uint32_t>(roster.begin(),roster.end()).size()!=roster.size()) {
+                RejectSexLabCandidate(tid,epoch,"INVALID_STAGE_ROSTER");
+                return;
+            }
+            if (slRegisteredRosterEpoch==epoch && slRegisteredRoster!=roster) {
+                spdlog::warn("[SexLab] ROSTER_CHANGED_BEFORE_STAGE tid={} registered={} now={} noGraphWrites=true",
+                    tid,slRegisteredRoster.size(),roster.size());
+                RejectSexLabCandidate(tid,epoch,"ROSTER_CHANGED_BEFORE_STAGE");
+                return;
+            }
+            furnitureRefID.store(0);
+            StartOnGameThread(Framework::kSexLab,tid,senderID,epoch,std::move(roster));
+        });
+    }
+    if (doEnd) {
+        spdlog::debug("[SexLab] EVENT_END tid={} epoch={} event={} implementation={}",
+            tid,epoch,name,SexLabImplementationName(selected));
+        RevokeNSTInterop("SL_END_SIGNAL");
+        EnqueueGameTask([tid,epoch] {
+            if (slRegisteredRosterEpoch==epoch) {
+                slRegisteredRoster.clear();
+                slRegisteredRosterEpoch=0;
+            }
+            EndOnGameThread(Framework::kSexLab,tid,epoch);
+        });
+    }
+    if (doSync) {
+        EnqueueGameTask([tid,epoch] {
+            if (!activeSession.load() || activeFramework.load()!=Framework::kSexLab ||
+                activeThread.load()!=tid || activeStartEpoch.load()!=epoch ||
+                eventEpoch.load()!=epoch) return;
+            auto* quest=NSTSexLab::ResolveQuest(tid);
+            auto roster=quest ? NSTSexLab::SnapshotActors(tid,quest->GetFormID()) : std::vector<std::uint32_t>{};
+            std::unordered_set<std::uint32_t> current(roster.begin(),roster.end());
+            std::unordered_set<std::uint32_t> expected;
+            if (soloProbe.committed) expected.insert(kPlayerID);
+            else if (multiActiveCount.load()) {
+                for (std::size_t i=0;i<multiCount;++i) expected.insert(multiRoster[i]);
+            } else { expected.insert(kPlayerID); expected.insert(actorBID.load()); }
+            if (current!=expected || roster.size()!=expected.size()) {
+                spdlog::warn("[SexLab] ROSTER_CHANGED tid={} previous={} current={} action=EARLY_RESTORE_NO_REAPPLY",
+                    tid,expected.size(),roster.size());
+                EndOnGameThread(Framework::kSexLab,tid,epoch);
+                return;
+            }
+            if (syncGuardEnabled.load() && !graphAuditOnly.load()) {
+                SyncWakeTimer().Arm(tid,epoch,std::chrono::milliseconds(syncDelayMs.load()));
+            }
+        });
+    }
 }
 class AdultEventSink final : public RE::BSTEventSink<SKSE::ModCallbackEvent> {
 public:
@@ -2368,16 +2705,48 @@ public:
         if (!raw || !*raw) return RE::BSEventNotifyControl::kContinue;
         const std::string_view name(raw);
         std::uint32_t senderID=0;
-        if (event->sender) {
-            if (auto* actor=event->sender->As<RE::Actor>()) senderID=actor->GetFormID();
-        }
+        if (event->sender) senderID=event->sender->GetFormID();
         if (name=="ostim_thread_start" || name=="ostim_thread_end" || name=="ostim_start" || name=="ostim_end") {
             const float n=event->numArg;
-
-            const auto tid=std::isfinite(n) && n>=0.f && n<2147483648.f ? static_cast<std::uint32_t>(n) : 0u;
-            HandleOStimModEvent(name,tid,senderID,false,{},0);
-        } else if (sexLabEnabled.load()) {
-            HandleSexLabModEvent(name,senderID);
+            if (!std::isfinite(n) || n<0.f || n>=2147483648.f || std::trunc(n)!=n)
+                return RE::BSEventNotifyControl::kContinue;
+            HandleOStimModEvent(name,static_cast<std::uint32_t>(n),senderID,false,{},0);
+        } else if (const auto pplus=NSTSexLabRouting::ParsePPlusEvent(name,static_cast<std::uint32_t>(NSTSexLab::kSlotLocalIDs.size())); pplus) {
+            const bool isReady=pplus->kind==NSTSexLabRouting::PPlusEventKind::kReady;
+            const auto fromName=pplus->thread;
+            const auto authenticated=NSTSexLab::ResolveThreadFromSender(senderID);
+            if (!authenticated || *authenticated!=fromName) {
+                spdlog::warn("[SexLabRouter] REJECT_PPLUS_EVENT event={} sender={:08X} fromName={}",
+                    name,senderID,fromName);
+                return RE::BSEventNotifyControl::kContinue;
+            }
+            if (isReady) HandleSexLabPPlusReady(fromName,senderID);
+            else {
+                {
+                    std::scoped_lock lock(callbackMutex);
+                    slPPlusReadyAtMs[fromName]=0;
+                }
+                HandleSexLabModEvent("SSL_CLEAR",fromName,senderID);
+            }
+        } else if (name=="AnimationStart" || name=="StageStart" ||
+                   name=="AnimationEnding" || name=="AnimationEnd" ||
+                   name=="AnimationChange" || name=="PositionChange" || name=="ActorsRelocated") {
+            const auto resolved=NSTSexLab::ResolveThreadFromSender(senderID);
+            if (!resolved) {
+                spdlog::debug("[SexLab] REJECT_UNKNOWN_SENDER event={} sender={:08X}",name,senderID);
+                return RE::BSEventNotifyControl::kContinue;
+            }
+            if (const char* str=event->strArg.c_str(); str && *str) {
+                std::uint32_t fromString=0;
+                const auto length=std::strlen(str);
+                const auto [ptr,err]=std::from_chars(str,str+length,fromString);
+                if (err==std::errc{} && ptr==str+length && fromString!=*resolved) {
+                    spdlog::warn("[SexLab] REJECT_TID_MISMATCH event={} sender={:08X} fromSender={} strArg={}",
+                        name,senderID,*resolved,fromString);
+                    return RE::BSEventNotifyControl::kContinue;
+                }
+            }
+            HandleSexLabModEvent(name,*resolved,senderID);
         }
         return RE::BSEventNotifyControl::kContinue;
     }
@@ -2391,11 +2760,11 @@ void InstallEventSink() {
     }
     source->AddEventSink(AdultEventSink::GetSingleton());
     eventSinkInstalled=true;
-    spdlog::debug("[SceneEvent] SKSE ModCallback sink installed: OStim thread+legacy");
+    spdlog::debug("[SceneEvent] SKSE ModCallback sink installed: OStim + SexLab Auto (Legacy/PPlus; verified P+ ready/clear events)");
 }
 void __stdcall RenderMenu() {
     ImGuiMCP::SeparatorText("NSFW Scene Tilt");
-    ImGuiMCP::TextWrapped("Tilts the virtual stage to match uneven ground during OStim scenes, keeping actors aligned.");
+    ImGuiMCP::TextWrapped("Shared virtual stage for OStim, SexLab and SexLab P+. Frameworks are detected automatically.");
     const auto ini=std::filesystem::absolute(std::filesystem::path(kNSTIniPath));
 
     bool enabled=autoTerrainEnabled.load();
@@ -2433,6 +2802,7 @@ void ResetOnLoad() {
     auditOnlyActive.store(false);
     LocalAuditWakeTimer().Cancel();
     SyncWakeTimer().Cancel();
+    PPlusPostCommitWakeTimer().Cancel();
     PoseWakeTimer().Cancel();
     activeSession.store(false);
     activeFramework.store(Framework::kNone);
@@ -2440,6 +2810,7 @@ void ResetOnLoad() {
     actorBID.store(0);
     pendingStartEpoch.store(0);
     pendingThread.store(0);
+    pendingFramework.store(Framework::kNone);
     poseProbe={};
     nativeNodeSerial.store(0);
     signalAtMs.store(0);
@@ -2448,7 +2819,12 @@ void ResetOnLoad() {
     {
         std::scoped_lock lock(callbackMutex);
         ostimSignalActive=false; ostimCanonicalSeen=false; ostimSignalEpoch=0;
+        slSignalActive=false; slFirstStageSeen=false; slSignalThread=0; slSignalEpoch=0;
+        slPPlusReadyAtMs.fill(0);
     }
+    slRegisteredRoster.clear();
+    slRegisteredRosterEpoch=0;
+    slSelectedImplementation.store(SexLabImplementation::kUnknown);
     appliedRoll.store(0.f);
     fatalGraphFault.store(false);
 
@@ -2477,30 +2853,58 @@ extern "C" __declspec(dllexport) std::uint32_t TMS_NST_QueryActorTiltV1(std::uin
     return nstInteropState.Contains(actorFormID) ? 1u : 0u;
 }
 
-SKSEPluginLoad(const SKSE::LoadInterface* skse) {
-    SKSE::Init(skse);
-    const auto log=SKSE::log::log_directory();
-    if (!log) return false;
-    auto logger=spdlog::basic_logger_mt("TMS_NSFWSceneTilt",(*log/"TMS_NSFWSceneTilt.log").string(),true);
-    spdlog::set_default_logger(std::move(logger));
-    spdlog::set_pattern("[%Y-%m-%d %H:%M:%S.%e] [%l] %v");
-    const auto ini=std::filesystem::absolute(std::filesystem::path(L"Data/SKSE/Plugins/TMS_NSFWSceneTilt.ini"));
-    SetLogLevel(ReadLogLevel(ini));
+SKSE_PLUGIN_VERSION = []() constexpr {
+    SKSE::PluginVersionData data{};
+    data.PluginVersion(TMS::PluginInfo::kVersion);
+    data.PluginName(TMS::PluginInfo::kName);
+    data.AuthorName(TMS::PluginInfo::kAuthor);
+    data.UsesAddressLibrary();
+    data.UsesNoStructs();
+    return data;
+}();
 
+namespace {
+bool IsSupportedRuntime(const SKSE::QueryInterface* skse) noexcept {
+    if (!skse || skse->IsEditor()) return false;
+    const auto runtime = skse->RuntimeVersion();
+    return runtime[0] == 1 && runtime[1] >= 5;
+}
+}
+
+SKSE_PLUGIN_QUERY(SKSE::QueryInterface* skse, SKSE::PluginInfo* info) {
+    if (!info || !IsSupportedRuntime(skse)) return false;
+    info->infoVersion = SKSE::PluginInfo::kVersion;
+    info->name = TMS::PluginInfo::kName;
+    info->version = SKSEPlugin_Version.pluginVersion;
+    return true;
+}
+
+SKSE_PLUGIN_LOAD(const SKSE::LoadInterface* skse) {
+    if (!IsSupportedRuntime(skse)) return false;
+    if (!SKSE::log::log_directory()) return false;
+    SKSE::Init(skse, { .logLevel = spdlog::level::info });
+    const auto ini=std::filesystem::absolute(std::filesystem::path(kNSTIniPath));
+    SetLogLevel(ReadLogLevel(ini));
     spdlog::flush_on(spdlog::level::warn);
     spdlog::flush_every(std::chrono::seconds(2));
     const auto ver=REL::Module::get().version();
-    spdlog::info("============================================================");
-    auto runtimeVersion=ver.string();
-    std::replace(runtimeVersion.begin(),runtimeVersion.end(),'-','.');
-    spdlog::info("TMS NSFW Scene Tilt v{} | Skyrim {} | Logging {}",kNSTVersion,runtimeVersion,LogLevelName(configuredLogLevel.load()));
-    spdlog::info("============================================================");
-    if (ver!=REL::Version(1,5,97,0) && ver!=REL::Version(1,6,1170,0)) {
-        spdlog::error("Unsupported runtime {}",ver.string());
+    spdlog::info("TMS NSFW Scene Tilt v{} | Skyrim {} | SKSE {} | NG=12.1.0 | Logging {}",
+        TMS::PluginInfo::kVersion.string(), ver.string(),
+        REL::Version::unpack(skse->SKSEVersion()).string(), LogLevelName(configuredLogLevel.load()));
+    if (ver != skse->RuntimeVersion() || (!REL::Module::IsSE() && !REL::Module::IsAE())) {
+        spdlog::error("[Runtime] Unsupported or mismatched executable/SKSE runtime; refusing to load.");
         return false;
     }
+    spdlog::info("[Runtime] kind={}",
+        REL::Module::IsAE() ? "AE" : "SE");
     const auto oldNSTEnabled=::GetPrivateProfileIntW(L"Terrain",L"EnableAuto",1,ini.c_str());
     autoTerrainEnabled.store(::GetPrivateProfileIntW(L"General",L"EnableNST",oldNSTEnabled,ini.c_str())!=0);
+    sexLabMaxStartAgeMs.store(std::clamp(static_cast<int>(::GetPrivateProfileIntW(L"SexLab",L"MaxStartAgeMs",1800,ini.c_str())),300,5000));
+    sexLabMinPoseAgeMs.store(std::clamp(static_cast<int>(::GetPrivateProfileIntW(L"SexLab",L"MinPoseAgeMs",200,ini.c_str())),64,1200));
+    spdlog::debug("[FrameworkRouter] OStim=auto SexLab=auto PPlus=auto onlyMenuOptions=EnableNST,LogLevel versionWhitelists=false");
+    spdlog::debug("[SexLab] bridge=QUEST_ALIASES playerOnly=true Legacy=(StageStart,{}ms) PPlus=(AnimationStart,DYNAMIC minAge={}ms hold={}ms samples>={}) PPlusDeadlineMs={} lateCheckMs={} fingerprint=SSL_READY_ThreadN",
+        sexLabMinPoseAgeMs.load(),NSTPPlusPose::kEarliestCommitAgeMs,NSTPPlusPose::kStableHoldMs,
+        NSTPPlusPose::kMinimumSamples,kPPlusMaxStartAgeMs,NSTPPlusPose::kLateCheckAtMs);
     spdlog::debug("[Settings] EnableNST={} TerrainRadius={:.0f} (internal)",
         autoTerrainEnabled.load(),kTerrainSampleRadius);
     localAuditEnabled.store(::GetPrivateProfileIntW(L"LocalAudit",L"Enabled",1,ini.c_str())!=0);

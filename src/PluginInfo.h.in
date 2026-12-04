@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 cashboxs (original project material only)
+// TMS project material. GPLv3 Section 7 terms: see ADDITIONAL_TERMS.md.
+// Third-party material retains its own terms; see THIRD_PARTY_NOTICES.md.
+
+#pragma once
+
+#include <REL/Version.h>
+
+namespace TMS::PluginInfo
+{
+    inline constexpr char kName[] = "@PROJECT_NAME@";
+    inline constexpr char kAuthor[] = "@TMS_AUTHOR@";
+    inline constexpr REL::Version kVersion{
+        @PROJECT_VERSION_MAJOR@, @PROJECT_VERSION_MINOR@, @PROJECT_VERSION_PATCH@, 0
+    };
+}

@@ -12,57 +12,79 @@
         "strategy": "external"
       },
       "cacheVariables": {
-        "CMAKE_CXX_COMPILER": "cl.exe",
-        "CMAKE_CXX_FLAGS": "/permissive- /Zc:preprocessor /EHsc /MP /W4 -DWIN32_LEAN_AND_MEAN -DNOMINMAX -DUNICODE -D_UNICODE",
         "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+        "VCPKG_INSTALLED_DIR": "$env{TMS_MODERN_ROOT}/Dependencies/modern-v12.1.0/probe-release/vcpkg_installed",
         "VCPKG_TARGET_TRIPLET": "x64-windows-static-md",
+        "VCPKG_HOST_TRIPLET": "x64-windows",
+        "VCPKG_MANIFEST_MODE": "ON",
+        "VCPKG_MANIFEST_INSTALL": "OFF",
         "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreadedDLL",
-        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "CMAKE_FIND_USE_PACKAGE_REGISTRY": "OFF",
+        "CMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY": "OFF",
+        "CMAKE_EXPORT_NO_PACKAGE_REGISTRY": "ON",
+        "CMAKE_PREFIX_PATH": "",
+        "TMS_MODERN_ROOT": "$penv{TMS_MODERN_ROOT}",
+        "CMAKE_CXX_COMPILER": "cl.exe",
+        "CMAKE_IGNORE_PREFIX_PATH": "$penv{VCPKG_ROOT}"
+      },
+      "environment": {
+        "CommonLibSSE_DIR": null,
+        "CMAKE_PREFIX_PATH": null,
+        "CMAKE_TOOLCHAIN_FILE": null,
+        "VCPKG_OVERLAY_PORTS": null,
+        "VCPKG_OVERLAY_TRIPLETS": null,
+        "VCPKG_INSTALLED_DIR": null,
+        "VCPKG_FEATURE_FLAGS": null,
+        "CC": null,
+        "CXX": null,
+        "CFLAGS": null,
+        "CXXFLAGS": null,
+        "LDFLAGS": null,
+        "CL": null,
+        "_CL_": null,
+        "LINK": null,
+        "_LINK_": null,
+        "VCPKG_ROOT": "$env{TMS_MODERN_ROOT}/SDK/vcpkg-modern",
+        "VCPKG_DOWNLOADS": "$env{TMS_MODERN_ROOT}/Cache/downloads",
+        "X_VCPKG_REGISTRIES_CACHE": "$env{TMS_MODERN_ROOT}/Cache/registries",
+        "VCPKG_DEFAULT_BINARY_CACHE": "$env{TMS_MODERN_ROOT}/Cache/binary",
+        "VCPKG_BINARY_SOURCES": "clear;files,$env{TMS_MODERN_ROOT}/Cache/binary,readwrite",
+        "VCPKG_ASSET_SOURCES": "clear",
+        "VCPKG_DISABLE_METRICS": "1",
+        "TEMP": "$env{TMS_MODERN_ROOT}/Cache/temp",
+        "TMP": "$env{TMS_MODERN_ROOT}/Cache/temp",
+        "VCPKG_VISUAL_STUDIO_PATH": null
       }
     },
     {
       "name": "debug",
-      "inherits": [
-        "base"
-      ],
-      "displayName": "Debug",
+      "inherits": "base",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug"
-      }
-    },
-    {
-      "name": "relwithdebinfo",
-      "inherits": [
-        "base"
-      ],
-      "displayName": "Release ABI with debug symbols",
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "RelWithDebInfo"
-      }
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_CXX_FLAGS_DEBUG": "/Zi /Od /Ob0 /DNDEBUG"
+      },
+      "displayName": "Debug"
     },
     {
       "name": "release",
-      "inherits": [
-        "base"
-      ],
-      "displayName": "Release",
+      "inherits": "base",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release"
-      }
+      },
+      "displayName": "Release"
     }
   ],
   "buildPresets": [
     {
       "name": "debug",
-      "configurePreset": "debug"
+      "configurePreset": "debug",
+      "jobs": 8
     },
     {
       "name": "release",
-      "configurePreset": "release"
-    },
-    {
-      "name": "relwithdebinfo",
-      "configurePreset": "relwithdebinfo"
+      "configurePreset": "release",
+      "jobs": 8
     }
   ]
 }

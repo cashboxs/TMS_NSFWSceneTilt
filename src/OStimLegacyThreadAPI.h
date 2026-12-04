@@ -1,11 +1,4 @@
 #pragma once
-// NST POC-02C: minimal, non-owning ABI declarations for OStim's legacy
-// SKSE InterfaceExchangeMessage / "Threads" interface (not the newer
-// RequestPluginAPI_Thread export).
-// Interface ordering informed by the OStim public PluginInterface ABI and
-// OStim-Size-Difference-Manager's OStimInterface.h:
-// https://github.com/shonkthingy/OStim-Size-Difference-Manager/blob/master/skse/src/OStimAPI/OStimInterface.h
-// KEEP virtual function order/signatures unchanged. Do NOT delete OStim objects.
 #include <cstdint>
 
 namespace OStimLegacy {
@@ -26,7 +19,6 @@ public:
     virtual ThreadActor* getActor(std::uint32_t position) = 0;
     virtual void forEachThreadActor(void* visitor) = 0;
     virtual void* getCurrentNode() = 0;
-    // Only call when Threads::getVersion() >= 3 (added at ABI v3).
     virtual void* getFurnitureType() = 0;
     virtual void* getFurnitureObject() = 0;
 };
@@ -52,8 +44,6 @@ public:
     virtual PluginInterface* removeInterface(const char* name) = 0;
 };
 struct InterfaceExchangeMessage {
-    // Identical to the upstream multichar constant 'OST' without compiler
-    // implementation-dependent multi-character literal warnings.
     static constexpr std::uint32_t MESSAGE_TYPE = (static_cast<std::uint32_t>('O') << 16) |
                                                    (static_cast<std::uint32_t>('S') << 8) |
                                                     static_cast<std::uint32_t>('T');
@@ -61,4 +51,4 @@ struct InterfaceExchangeMessage {
 };
 static_assert(InterfaceExchangeMessage::MESSAGE_TYPE == 0x4F5354u);
 static_assert(sizeof(InterfaceExchangeMessage) == sizeof(void*));
-} // namespace OStimLegacy
+} 
