@@ -12,7 +12,7 @@
 class NSTActorTiltInteropState final {
 public:
     static constexpr std::size_t MaxActors = 5;
-    bool Publish(std::uint32_t thread, std::uint64_t epoch,
+    bool Publish(std::uint32_t, std::uint64_t epoch,
                  const std::uint32_t* actors, std::size_t count) noexcept {
         std::scoped_lock lock(mutex_);
         active_ = false;
@@ -24,12 +24,17 @@ public:
             for (std::size_t j=0;j<i;++j) if (actors[i]==actors[j]) return false;
             actors_[i]=actors[i];
         }
-        thread_=thread; epoch_=epoch; count_=count; active_=true;
+        epoch_=epoch; count_=count; active_=true;
         return true;
     }
     bool Revoke() noexcept {
         std::scoped_lock lock(mutex_);
         const bool was=active_; active_=false; return was;
+    }
+    bool RevokeThrough(std::uint64_t epoch) noexcept {
+        std::scoped_lock lock(mutex_);
+        if (!active_ || epoch_>epoch) return false;
+        active_=false; return true;
     }
     bool Contains(std::uint32_t actorFormID) const noexcept {
         if (!actorFormID) return false;
@@ -41,7 +46,6 @@ public:
 private:
     mutable std::mutex mutex_{};
     std::array<std::uint32_t,MaxActors> actors_{};
-    std::uint32_t thread_{};
     std::uint64_t epoch_{};
     std::size_t count_{};
     bool active_{};

@@ -1,6 +1,6 @@
 {
   "name": "tms-nsfw-scene-tilt",
-  "version-string": "3.0.1",
+  "version-string": "4.0.1",
   "license": "GPL-3.0-only",
   "builtin-baseline": "ee12231b20c95013c6638d845d04c91559a1d1ff",
   "dependencies": [

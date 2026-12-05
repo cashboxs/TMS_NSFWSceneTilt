@@ -2,6 +2,9 @@
 // Copyright (c) 2026 cashboxs (original project material only)
 // See ADDITIONAL_TERMS.md and THIRD_PARTY_NOTICES.md.
 
+#include "NSTStageProtocolChecks.h"
+#include "NSTSyncRecoveryPolicy.h"
+#include "NSTStageAPI.h"
 #include "PCH.h"
 #include "PluginInfo.h"
 #include "SKSEMenuFramework.h"
@@ -38,6 +41,8 @@
 #include <charconv>
 
 namespace {
+std::recursive_mutex stageGraphMutex;
+std::uint64_t stageRevision=1;
 constexpr const char* kSkeletonRoot = "NPC Root [Root]";
 constexpr std::uint32_t kMaxHierarchyDepth = 48;
 constexpr std::uint32_t kNoChild = std::numeric_limits<std::uint32_t>::max();
@@ -103,7 +108,6 @@ std::atomic<std::int32_t> sexLabMinPoseAgeMs{200};
 constexpr std::int32_t kPPlusMaxStartAgeMs=NSTPPlusPose::kDeadlineMs;
 constexpr std::int32_t kPPlusWarmupSampleMs=NSTPPlusPose::kSampleIntervalMs;
 std::atomic<std::int32_t> configuredLogLevel{static_cast<std::int32_t>(spdlog::level::info)};
-std::atomic<std::uint32_t> legacyThreadsABI{0};
 constexpr const wchar_t* kNSTIniPath = L"Data/SKSE/Plugins/TMS_NSFWSceneTilt.ini";
 
 const char* LogLevelName(std::int32_t level) {
@@ -174,6 +178,10 @@ void RevokeNSTInterop(const char* reason) {
     if (nstInteropState.Revoke()) {
         spdlog::debug("[NSTInterop] INACTIVE reason={}", reason);
     }
+}
+
+void RevokeNSTInteropThrough(const char* reason,std::uint64_t epoch) {
+    if(nstInteropState.RevokeThrough(epoch)) spdlog::debug("[NSTInterop] INACTIVE reason={} throughEpoch={}",reason,epoch);
 }
 
 OStimLegacy::ThreadInterface* ostimAPI=nullptr;
@@ -307,10 +315,6 @@ RE::NiMatrix3 Pitch(float degrees) {
     r.entry[1][1]=std::cos(a); r.entry[1][2]=-std::sin(a);
     r.entry[2][1]=std::sin(a); r.entry[2][2]=std::cos(a);
     return r;
-}
-
-RE::NiMatrix3 SharedMode6Rotation(const RE::NiMatrix3& parentA, float pitch) {
-    return Multiply(Multiply(parentA, Pitch(pitch)), Transpose3(parentA));
 }
 
 RE::NiMatrix3 Roll(float degrees) {
@@ -579,16 +583,6 @@ RootLocation LocateRoot(RE::NiAVObject* outer, RE::NiAVObject* root, std::uint32
     if (verbose) spdlog::warn("[PairHierarchy] actor={:08X} INVALID root not owned by Actor3D", id);
     return {};
 }
-bool AncestorOwned(RE::NiAVObject* outer, RE::NiAVObject* child) {
-    for (std::uint32_t d=0; child && d<kMaxHierarchyDepth; ++d) {
-        if (child==outer) return true;
-        auto* p=child->parent;
-        if (!p || ChildIndex(p,child)==kNoChild) return false;
-        child=p;
-    }
-    return false;
-}
-
 struct LocalState {
     std::uint32_t actorID{0};
     RE::NiPointer<RE::NiAVObject> actor3D{};
@@ -601,6 +595,9 @@ struct LocalState {
     std::uint32_t actorSlot{kNoChild};
     RE::NiTransform before{};
     RE::NiTransform applied{};
+    RE::NiPoint3 clientOffset{};
+    RE::NiPoint3 clientBase{};
+    std::uint64_t clientOwner{};
     RE::NiMatrix3 carrierWorldAfter{};
     RE::NiMatrix3 actorWorldAfter{};
     RE::NiPoint3 actorWorldStartPos{};
@@ -608,7 +605,8 @@ struct LocalState {
 };
 LocalState pair[2]{};
 
-std::uint32_t syncRecoveryCount=0;
+std::uint64_t syncRecoveryCount=0;
+NSTSyncRecoveryPolicy pairRecoveryPolicy;
 bool syncFailClosed=false;
 float syncBaselineRootGap=0.f;
 RE::NiMatrix3 syncSharedWorldRotation{};
@@ -637,10 +635,9 @@ bool NpcTopologyUnchanged(const LocalState& s) {
         ChildIndex(s.npcParent.get(),s.npcRoot.get())==s.npcSlot &&
         s.actor3D->GetObjectByName(kSkeletonRoot)==s.npcRoot.get();
 }
-bool BothOwned() { return OuterParentUnchanged(pair[0]) && OuterParentUnchanged(pair[1]); }
 void ClearPair() {
     pair[0]={}; pair[1]={};
-    syncRecoveryCount=0;
+    syncRecoveryCount=0; pairRecoveryPolicy.Reset();
     syncFailClosed=false;
     syncBaselineRootGap=0.f;
     syncSharedWorldRotation=Identity();
@@ -653,14 +650,15 @@ void ClearPair() {
 LocalState solo{};
 RE::NiMatrix3 soloWorldTilt{};
 RE::NiPoint3 soloPivot{};
-std::uint32_t soloRecoveries=0;
+std::uint64_t soloRecoveries=0;
+NSTSyncRecoveryPolicy soloRecoveryPolicy;
 bool soloFailClosed=false;
 bool soloWorldVerified=false;
 void ClearSolo() {
     solo={};
     soloWorldTilt=Identity();
     soloPivot={};
-    soloRecoveries=0;
+    soloRecoveries=0; soloRecoveryPolicy.Reset();
     soloFailClosed=false;
     soloWorldVerified=false;
     soloApplied.store(false);
@@ -672,7 +670,8 @@ void ClearSolo() {
 std::array<LocalState,kMaxActors> multi{};
 std::array<std::uint32_t,kMaxActors> multiRoster{};
 std::size_t multiCount=0;
-std::uint32_t multiRecoveries=0;
+std::uint64_t multiRecoveries=0;
+NSTSyncRecoveryPolicy multiRecoveryPolicy;
 bool multiFailClosed=false;
 RE::NiMatrix3 multiWorldTilt{};
 RE::NiPoint3 multiPivot{};
@@ -696,7 +695,7 @@ void ClearMulti() {
     for (auto& s:multi) s={};
     multiCount=0;
     multiRoster={};
-    multiRecoveries=0;
+    multiRecoveries=0; multiRecoveryPolicy.Reset();
     multiFailClosed=false;
     multiWorldTilt=Identity();
     multiPivot={};
@@ -1033,7 +1032,7 @@ bool CommitMultiLocal(std::uint32_t tid,std::uint64_t epoch) {
     multiBaselineMaxGap=MultiMaxRootGap();
     multiWorldTilt=slope.worldRotation;
     multiPivot=pivot;
-    multiRecoveries=0;
+    multiRecoveries=0; multiRecoveryPolicy.Reset();
     multiFailClosed=false;
     pairApplied.store(true);
     multiActiveCount.store(static_cast<std::uint32_t>(multiCount));
@@ -1079,7 +1078,7 @@ bool CommitSoloLocal(std::uint32_t tid,std::uint64_t epoch) {
     }
     soloWorldTilt=slope.worldRotation;
     soloPivot=pivot;
-    soloRecoveries=0;
+    soloRecoveries=0; soloRecoveryPolicy.Reset();
     soloFailClosed=false;
     soloWorldVerified=true;
     soloApplied.store(true);
@@ -1165,7 +1164,7 @@ bool CommitBothLocal(std::uint32_t thread,std::uint64_t epoch) {
     syncBaselineRootGap=Distance(pair[0].npcRoot->world.translate,pair[1].npcRoot->world.translate);
     syncSharedWorldRotation=slope.worldRotation;
     syncSharedPivot=pivot;
-    syncRecoveryCount=0;
+    syncRecoveryCount=0; pairRecoveryPolicy.Reset();
     syncFailClosed=false;
     appliedPitch.store(slope.pitch);
     appliedRoll.store(slope.roll);
@@ -1732,7 +1731,7 @@ void BeginMultiPoseProbe(std::uint32_t tid,std::uint64_t epoch) {
 }
 
 void EnqueueGameTask(std::function<void()> fn) {
-    if (auto* tasks=SKSE::GetTaskInterface()) tasks->AddTask(std::move(fn));
+    if (auto* tasks=SKSE::GetTaskInterface()) tasks->AddTask([fn=std::move(fn)] { std::scoped_lock lock(stageGraphMutex); fn(); });
     else {
         spdlog::critical("[SceneTask] No SKSE task interface");
         fatalGraphFault.store(true);
@@ -1919,7 +1918,14 @@ bool RegisterPapyrus(RE::BSScript::IVirtualMachine* vm) {
     return true;
 }
 void EndOnGameThread(Framework framework, std::uint32_t tid, std::uint64_t epoch) {
-    if (activeFramework.load()==framework && activeThread.load()==tid) RevokeNSTInterop("END_TASK");
+    if ((activeSession.load() && activeFramework.load()==framework && activeThread.load()==tid &&
+         NSTStageStaleEnd(epoch,activeStartEpoch.load())) ||
+        (pendingFramework.load()==framework && pendingThread.load()==tid && NSTStageStaleEnd(epoch,pendingStartEpoch.load()))) {
+        spdlog::debug("[SceneEnd] STALE_END framework={} thread={} epoch={} activeEpoch={} pendingEpoch={}",
+            FrameworkName(framework),tid,epoch,activeStartEpoch.load(),pendingStartEpoch.load());
+        return;
+    }
+    if (activeFramework.load()==framework && activeThread.load()==tid) RevokeNSTInteropThrough("END_TASK",epoch);
     if (framework==Framework::kOStim && furnitureRefID.load() &&
         (activeThread.load()==tid || pendingThread.load()==tid))
         ReadFurnitureOnGameThread(tid,furnitureRefID.load(),"END");
@@ -2008,8 +2014,30 @@ SyncCarrierState ReadCarrierState(const LocalState& s) {
     if (IsBaseReset(now,s.before)) return SyncCarrierState::kBaseReset;
     return SyncCarrierState::kOther;
 }
+void LogRecoveryPolicy(const char* scope,const char* classification,const char* reason,
+                       const NSTSyncRecoveryPolicy& policy) {
+    spdlog::debug("[SyncRecovery] scope={} class={} reason={} normalUpdates={} guardedUpdates={} abnormalUsed={} abnormalFailures={} windowAttempts={}/{} windowMs={} rapidIntervalMs={} revision={}",
+        scope,classification,reason,policy.NormalUpdates(),policy.GuardedUpdates(),policy.AbnormalUsed(),policy.Failures(),
+        policy.WindowAttempts(),syncMaxRecoveries.load(),NSTSyncRecoveryPolicy::WindowMs,NSTSyncRecoveryPolicy::RapidIntervalMs,stageRevision);
+}
+const char* AdmitRecovery(const char* scope,NSTSyncRecoveryPolicy& policy) {
+    const auto admission=policy.Begin(NowMs(),static_cast<std::uint32_t>(syncMaxRecoveries.load()));
+    using A=NSTSyncRecoveryPolicy::Admission;
+    const char* result=admission==A::kRateLimited?"RECOVERY_RATE_EXCEEDED":
+        admission==A::kInvalidSequence?"RECOVERY_SEQUENCE_INVALID":nullptr;
+    LogRecoveryPolicy(scope,result?"PROTECTION":admission==A::kRapidCandidate?"RAPID_CANDIDATE":"BASELINE_CANDIDATE",
+        result?result:"RECOGNIZED_RESET_TOPOLOGY_VALID_PEERS_HELD",policy);
+    return result;
+}
+bool CommitRecovery(const char* scope,NSTSyncRecoveryPolicy& policy,std::uint64_t oldRevision) {
+    if(stageRevision<=oldRevision || !policy.Commit()) return false;
+    LogRecoveryPolicy(scope,policy.LastWasRapid()?"GUARDED_RAPID_UPDATE":"NORMAL_BASELINE_UPDATE","GEOMETRY_OK_ALL_HELD_REVISION_ADVANCED_OLD_SHARES_REVOKED",policy);
+    spdlog::debug("[SyncRecovery] scope={} revisionBefore={} revisionAfter={}",scope,oldRevision,stageRevision);
+    return true;
+}
 void SoloFailClose(const char* reason) {
     if (soloFailClosed) return;
+    soloRecoveryPolicy.Observe(NowMs()); soloRecoveryPolicy.Fail(); LogRecoveryPolicy("SOLO","FAIL_CLOSED",reason,soloRecoveryPolicy);
     soloFailClosed=true;
     RevokeNSTInterop("SOLO_FAIL_CLOSED");
     SyncWakeTimer().Cancel();
@@ -2021,20 +2049,30 @@ void SoloFailClose(const char* reason) {
     soloApplied.store(false);
     pairApplied.store(false);
 }
+void AdvanceStageRevision() {
+    auto clear=[](LocalState& s) {
+        if(s.clientOwner && s.valid && NpcTopologyUnchanged(s) && NearTransform(s.npcParent->local,s.applied)) {
+            s.applied.translate=s.clientBase;
+            s.npcParent->local.translate=s.applied.translate; RefreshOnce(s.npcParent.get());
+        }
+        s.clientOwner=0; s.clientOffset={};
+    };
+    clear(solo); for(auto& s:pair) clear(s); for(auto& s:multi) clear(s);
+    ++stageRevision;
+}
 void SyncSoloOnGameThread(std::uint32_t tid,std::uint64_t epoch) {
     if (!syncGuardEnabled.load() || soloFailClosed || !soloApplied.load() ||
         !activeSession.load() || activeFramework.load()==Framework::kNone ||
         activeThread.load()!=tid || activeStartEpoch.load()!=epoch ||
         eventEpoch.load()!=epoch || !soloProbe.committed) return;
     const auto st=ReadCarrierState(solo);
-    spdlog::debug("[SoloSync] CHECK thread={} epoch={} actor={:08X} state={} recoveries={}/{}",
+    spdlog::debug("[SoloSync] CHECK thread={} epoch={} actor={:08X} state={} recoveries={} windowLimit={}",
         tid,epoch,kPlayerID,SyncStateName(st),soloRecoveries,syncMaxRecoveries.load());
     if (st==SyncCarrierState::kHeld) return;
     const bool reset=st==SyncCarrierState::kNeutral || st==SyncCarrierState::kBaseReset;
     if (!reset) { SoloFailClose("CARRIER_UNKNOWN_OR_TOPOLOGY_CHANGED"); return; }
-    if (soloRecoveries>=static_cast<std::uint32_t>(syncMaxRecoveries.load())) {
-        SoloFailClose("RECOVERY_BUDGET_EXHAUSTED"); return;
-    }
+    if (const auto* reason=AdmitRecovery("SOLO",soloRecoveryPolicy)) { SoloFailClose(reason); return; }
+    const auto revisionBefore=stageRevision;
     const auto outerDelta=RotationError(solo.actor3D->world.rotate,solo.actorWorldAfter);
     if (!std::isfinite(outerDelta) || outerDelta>0.03f) {
         SoloFailClose("OUTER_WORLD_ORIENTATION_CHANGED"); return;
@@ -2071,21 +2109,31 @@ void SyncSoloOnGameThread(std::uint32_t tid,std::uint64_t epoch) {
     }
     solo.before=newBase;
     solo.applied=applied;
+    solo.clientOffset={}; solo.clientOwner=0; AdvanceStageRevision();
     solo.carrierWorldAfter=c.parent->world.rotate;
     solo.actorWorldAfter=solo.actor3D->world.rotate;
+    if(ReadCarrierState(solo)!=SyncCarrierState::kHeld) { SoloFailClose("POST_REBASE_OWNERSHIP_LOST"); return; }
+    if(!CommitRecovery("SOLO",soloRecoveryPolicy,revisionBefore)) { SoloFailClose("RECOVERY_COMMIT_INVALID"); return; }
     ++soloRecoveries;
-    spdlog::info("[SoloSync] REBASE actor={:08X} baseZ={:.3f} posErr={:.4f} rotErr={:.5f} recoveries={}/{} topologyWrites=0",
+    spdlog::info("[SoloSync] REBASE actor={:08X} baseZ={:.3f} posErr={:.4f} rotErr={:.5f} recoveries={} windowLimit={} topologyWrites=0",
         kPlayerID,newBase.translate.z,posErr,rotErr,soloRecoveries,syncMaxRecoveries.load());
 }
 float SyncRootGap() {
     if (!pair[0].valid || !pair[1].valid || !pair[0].npcRoot || !pair[1].npcRoot)
         return -1.f;
-    const auto a=pair[0].npcRoot->world.translate;
-    const auto b=pair[1].npcRoot->world.translate;
+    auto neutral=[](const LocalState& s) {
+        auto p=s.npcRoot->world.translate;
+        if(s.clientOwner && NearTransform(s.npcParent->local,s.applied))
+            p=p-(s.carrierParent->world.rotate*s.clientOffset)*s.carrierParent->world.scale;
+        return p;
+    };
+    const auto a=neutral(pair[0]);
+    const auto b=neutral(pair[1]);
     return (Finite(a) && Finite(b)) ? Distance(a,b) : -1.f;
 }
 void SyncFailClose(const char* reason) {
     if (syncFailClosed) return;
+    pairRecoveryPolicy.Observe(NowMs()); pairRecoveryPolicy.Fail(); LogRecoveryPolicy("PAIR","FAIL_CLOSED",reason,pairRecoveryPolicy);
     RevokeNSTInterop("PAIR_FAIL_CLOSED");
     syncFailClosed=true;
     SyncWakeTimer().Cancel();
@@ -2108,7 +2156,7 @@ void SyncPairOnGameThread(std::uint32_t tid, std::uint64_t epoch) {
     const auto a=ReadCarrierState(pair[0]);
     const auto b=ReadCarrierState(pair[1]);
     const float gap=SyncRootGap();
-    spdlog::debug("[SyncGuard] PAIR_CHECK thread={} epoch={} player={} partner={} rootGap={:.3f} baselineGap={:.3f} recoveries={}/{}",
+    spdlog::debug("[SyncGuard] PAIR_CHECK thread={} epoch={} player={} partner={} rootGap={:.3f} baselineGap={:.3f} recoveries={} windowLimit={}",
         tid,epoch,SyncStateName(a),SyncStateName(b),gap,syncBaselineRootGap,
         syncRecoveryCount,syncMaxRecoveries.load());
     if (a==SyncCarrierState::kHeld && b==SyncCarrierState::kHeld) return;
@@ -2127,10 +2175,8 @@ void SyncPairOnGameThread(std::uint32_t tid, std::uint64_t epoch) {
         SyncFailClose("UNRECOGNIZED_OR_TOPOLOGY_CHANGE");
         return;
     }
-    if (syncRecoveryCount>=static_cast<std::uint32_t>(syncMaxRecoveries.load())) {
-        SyncFailClose("RECOVERY_BUDGET_EXHAUSTED");
-        return;
-    }
+    if (const auto* reason=AdmitRecovery("PAIR",pairRecoveryPolicy)) { SyncFailClose(reason); return; }
+    const auto revisionBefore=stageRevision;
     auto& lost=recoverA ? pair[0] : pair[1];
     const auto outerDelta=RotationError(lost.actor3D->world.rotate,lost.actorWorldAfter);
     if (outerDelta>0.03f || !std::isfinite(outerDelta)) {
@@ -2193,11 +2239,16 @@ void SyncPairOnGameThread(std::uint32_t tid, std::uint64_t epoch) {
     }
     lost.before=newBase;
     lost.applied=newApplied;
+    lost.clientOffset={}; lost.clientOwner=0; AdvanceStageRevision();
     lost.carrierWorldAfter=carrier->world.rotate;
     lost.actorWorldAfter=lost.actor3D->world.rotate;
     syncBaselineRootGap=afterGap;
+    if(ReadCarrierState(pair[0])!=SyncCarrierState::kHeld || ReadCarrierState(pair[1])!=SyncCarrierState::kHeld) {
+        SyncFailClose("POST_REBASE_OWNERSHIP_LOST"); return;
+    }
+    if(!CommitRecovery("PAIR",pairRecoveryPolicy,revisionBefore)) { SyncFailClose("RECOVERY_COMMIT_INVALID"); return; }
     ++syncRecoveryCount;
-    spdlog::debug("[SyncGuard] PAIR_RESYNCHRONIZED player={} partner={} recoveries={}/{} baseUpdated=true noFrameHook=true",
+    spdlog::debug("[SyncGuard] PAIR_RESYNCHRONIZED player={} partner={} recoveries={} windowLimit={} baseUpdated=true noFrameHook=true",
         SyncStateName(ReadCarrierState(pair[0])),SyncStateName(ReadCarrierState(pair[1])),
         syncRecoveryCount,syncMaxRecoveries.load());
 
@@ -2205,6 +2256,7 @@ void SyncPairOnGameThread(std::uint32_t tid, std::uint64_t epoch) {
 
 void MultiFailClose(const char* reason) {
     if (multiFailClosed) return;
+    multiRecoveryPolicy.Observe(NowMs()); multiRecoveryPolicy.Fail(); LogRecoveryPolicy("MULTI","FAIL_CLOSED",reason,multiRecoveryPolicy);
     RevokeNSTInterop("MULTI_FAIL_CLOSED");
     multiFailClosed=true;
     SyncWakeTimer().Cancel();
@@ -2232,7 +2284,7 @@ void SyncMultiOnGameThread(std::uint32_t tid,std::uint64_t epoch) {
         else bad=true;
         spdlog::debug("[MultiSync] STATE slot={} actor={:08X} state={}",i,multiRoster[i],SyncStateName(states[i]));
     }
-    spdlog::debug("[MultiSync] GROUP thread={} epoch={} actors={} held={} neutral={} maxGap={:.3f} recovered={}/{}",
+    spdlog::debug("[MultiSync] GROUP thread={} epoch={} actors={} held={} neutral={} maxGap={:.3f} recovered={} windowLimit={}",
         tid,epoch,multiCount,heldCount,lostCount,MultiMaxRootGap(),multiRecoveries,syncMaxRecoveries.load());
     if (bad) { MultiFailClose("UNRECOGNIZED_OR_TOPOLOGY_CHANGE"); return; }
     if (heldCount==multiCount) return;
@@ -2242,9 +2294,8 @@ void SyncMultiOnGameThread(std::uint32_t tid,std::uint64_t epoch) {
         spdlog::info("[MultiSync] ALL_RESET noReapply=true");
         return;
     }
-    if (multiRecoveries+lostCount>static_cast<std::uint32_t>(syncMaxRecoveries.load())) {
-        MultiFailClose("RECOVERY_BUDGET_EXHAUSTED"); return;
-    }
+    if (const auto* reason=AdmitRecovery("MULTI",multiRecoveryPolicy)) { MultiFailClose(reason); return; }
+    const auto revisionBefore=stageRevision;
     for (std::size_t n=0;n<lostCount;++n) {
         const auto idx=lost[n];
         auto& state=multi[idx];
@@ -2285,12 +2336,17 @@ void SyncMultiOnGameThread(std::uint32_t tid,std::uint64_t epoch) {
         }
         state.before=newBase;
         state.applied=applied;
+    state.clientOffset={}; state.clientOwner=0; AdvanceStageRevision();
         state.carrierWorldAfter=candidate.parent->world.rotate;
         state.actorWorldAfter=state.actor3D->world.rotate;
         ++multiRecoveries;
     }
+    for(std::size_t i=0;i<multiCount;++i) if(ReadCarrierState(multi[i])!=SyncCarrierState::kHeld) {
+        MultiFailClose("POST_REBASE_OWNERSHIP_LOST"); return;
+    }
+    if(!CommitRecovery("MULTI",multiRecoveryPolicy,revisionBefore)) { MultiFailClose("RECOVERY_COMMIT_INVALID"); return; }
     multiBaselineMaxGap=MultiMaxRootGap();
-    spdlog::debug("[MultiSync] GROUP_RESYNCHRONIZED actors={} recoveries={}/{} maxRootGap={:.3f} topologyWrites=0 noFrameHook=true",
+    spdlog::debug("[MultiSync] GROUP_RESYNCHRONIZED actors={} recoveries={} windowLimit={} maxRootGap={:.3f} topologyWrites=0 noFrameHook=true",
         multiCount,multiRecoveries,syncMaxRecoveries.load(),multiBaselineMaxGap);
     AuditMultiWorld("POST_RESYNC");
 }
@@ -2441,7 +2497,6 @@ void ConnectOStimNativeAPI(const char* phase) {
     api->registerThreadStopListener(&nativeStopListener);
     api->registerNodeChangedListener(&nativeNodeChangedListener);
     ostimAPI=api;
-    legacyThreadsABI.store(api->getVersion());
     nativeAPIReady.store(true);
     spdlog::debug("[NativeAPI] CONNECTED LEGACY_THREADS phase={} api={} listener=Start+Stop+NodeChanged",phase,static_cast<void*>(api));
 
@@ -2504,7 +2559,7 @@ void HandleOStimModEvent(std::string_view name, std::uint32_t tid, std::uint32_t
     spdlog::debug("[SceneEvent] {} framework=OStim source={} name={} thread={} epoch={} sender={:08X}",
         doStart?"START":"END",native?"LegacyThreads":"ModCallback",name,actualID,epoch,senderID);
     if (doStart) Timeline("EVENT_START",actualID,epoch);
-    else { RevokeNSTInterop("END_SIGNAL"); Timeline("EVENT_END",actualID,epoch); }
+    else { RevokeNSTInteropThrough("END_SIGNAL",epoch); Timeline("EVENT_END",actualID,epoch); }
     if (doStart) EnqueueGameTask([actualID,senderID,epoch,nativeFurnitureID,roster=std::move(nativeRoster)]() mutable {
         if (eventEpoch.load()!=epoch) return;
         furnitureRefID.store(nativeFurnitureID);
@@ -2658,7 +2713,7 @@ void HandleSexLabModEvent(std::string_view name,std::uint32_t tid,std::uint32_t 
     if (doEnd) {
         spdlog::debug("[SexLab] EVENT_END tid={} epoch={} event={} implementation={}",
             tid,epoch,name,SexLabImplementationName(selected));
-        RevokeNSTInterop("SL_END_SIGNAL");
+        RevokeNSTInteropThrough("SL_END_SIGNAL",epoch);
         EnqueueGameTask([tid,epoch] {
             if (slRegisteredRosterEpoch==epoch) {
                 slRegisteredRoster.clear();
@@ -2791,6 +2846,7 @@ void __stdcall RenderMenu() {
 }
 
 void ResetOnLoad() {
+    std::scoped_lock stageLock(stageGraphMutex);
     RevokeNSTInterop("LOAD_RESET");
     nstPairWorldVerified=false;
     if (solo.valid || pair[0].valid || pair[1].valid || MultiHasState()) spdlog::warn("[SceneReset] game loaded during local ownership; discard references without writing stale 3D");
@@ -2844,12 +2900,84 @@ void OnMessage(SKSE::MessagingInterface::Message* message) {
             } else spdlog::warn("[SceneMenu] SKSE Menu Framework unavailable");
         }
     }
-    if (message->type==SKSE::MessagingInterface::kNewGame ||
+    if (message->type==SKSE::MessagingInterface::kPreLoadGame ||
+        message->type==SKSE::MessagingInterface::kNewGame ||
         message->type==SKSE::MessagingInterface::kPostLoadGame) ResetOnLoad();
 }
 }
 
-extern "C" __declspec(dllexport) std::uint32_t TMS_NST_QueryActorTiltV1(std::uint32_t actorFormID) noexcept {
+extern "C" __declspec(dllexport) void NST_BeginStageScope() noexcept { stageGraphMutex.lock(); }
+extern "C" __declspec(dllexport) void NST_EndStageScope() noexcept { stageGraphMutex.unlock(); }
+namespace {
+LocalState* StageActor(std::uint32_t id) {
+    if (solo.valid && solo.actorID==id) return &solo;
+    for (auto& s:pair) if(s.valid && s.actorID==id) return &s;
+    for (auto& s:multi) if(s.valid && s.actorID==id) return &s;
+    return nullptr;
+}
+}
+extern "C" __declspec(dllexport) std::uint32_t NST_QueryStage(std::uint32_t id,NSTStage* out) noexcept {
+    std::scoped_lock lock(stageGraphMutex);
+    if (!NSTStageValidQueryBuffer(out)) return 0;
+    *out=NSTStage{};
+    if(!id) return 0;
+    auto* s=StageActor(id);
+    if (!nstInteropState.Contains(id)) {
+        if(s && activeSession.load()) {
+            const auto state=ReadCarrierState(*s);
+            if(state!=SyncCarrierState::kNeutral && state!=SyncCarrierState::kBaseReset) return out->status=2;
+        }
+        bool member=id==kPlayerID || id==actorBID.load();
+        for (auto a:multiRoster) member=member || (a && a==id);
+        return out->status=(member && autoTerrainEnabled.load() && !graphAuditOnly.load() &&
+            pendingStartEpoch.load()!=0 && pendingStartEpoch.load()==eventEpoch.load() &&
+            !activeSession.load() && SignalAgeMs()>=0 && SignalAgeMs()<=CurrentStartDeadlineMs()) ? 2u : 0u;
+    }
+    if (!s || eventEpoch.load()!=activeStartEpoch.load() || ReadCarrierState(*s)!=SyncCarrierState::kHeld) return out->status=2;
+    out->thread=activeThread.load(); out->epoch=activeStartEpoch.load(); out->revision=stageRevision;
+    const auto& q=soloApplied.load()?soloWorldTilt:(multiActiveCount.load()>=3?multiWorldTilt:syncSharedWorldRotation);
+    const auto& c=soloApplied.load()?soloPivot:(multiActiveCount.load()>=3?multiPivot:syncSharedPivot);
+    for(int r=0;r<3;++r) for(int k=0;k<3;++k) out->rotation[r*3+k]=q.entry[r][k];
+    out->pivot[0]=c.x; out->pivot[1]=c.y; out->pivot[2]=c.z;
+    out->baselineLocal[0]=s->before.translate.x; out->baselineLocal[1]=s->before.translate.y; out->baselineLocal[2]=s->before.translate.z;
+    return out->status=1;
+}
+extern "C" __declspec(dllexport) std::uint32_t NST_WithdrawPreStageOffset(std::uint32_t id,
+    std::uint64_t epoch,std::uint64_t revision,const float* last,const float* offset) noexcept {
+    std::scoped_lock lock(stageGraphMutex);
+    auto* s=StageActor(id);
+    if(!s || !last || !offset || !nstInteropState.Contains(id) || epoch!=activeStartEpoch.load() || epoch!=eventEpoch.load() || revision!=stageRevision ||
+        s->clientOwner || ReadCarrierState(*s)!=SyncCarrierState::kHeld) return 0;
+    RE::NiPoint3 l{last[0],last[1],last[2]}, v{offset[0],offset[1],offset[2]};
+    if(!Finite(l) || !Finite(v) || v.Length()>2048.f || Distance(s->before.translate,l)>0.01f) return 0;
+    const auto& q=soloApplied.load()?soloWorldTilt:(multiActiveCount.load()>=3?multiWorldTilt:syncSharedWorldRotation);
+    const auto& r=s->carrierParent->world.rotate;
+    const auto nextBefore=s->before.translate-v;
+    const auto nextApplied=s->applied.translate-r.Transpose()*(q*(r*v));
+    if(!Finite(nextBefore) || !Finite(nextApplied)) return 0;
+    s->before.translate=nextBefore;
+    s->applied.translate=nextApplied;
+    s->npcParent->local.translate=s->applied.translate; RefreshOnce(s->npcParent.get());
+    return 1;
+}
+extern "C" __declspec(dllexport) std::uint32_t NST_SetStageOffset(std::uint32_t id,std::uint64_t epoch,
+    std::uint64_t revision,std::uint64_t owner,const float* offset) noexcept {
+    std::scoped_lock lock(stageGraphMutex);
+    if (!owner || !offset || epoch!=activeStartEpoch.load() || epoch!=eventEpoch.load() || revision!=stageRevision || !nstInteropState.Contains(id)) return 0;
+    auto* s=StageActor(id);
+    if (!s || ReadCarrierState(*s)!=SyncCarrierState::kHeld || (s->clientOwner && s->clientOwner!=owner)) return 0;
+    RE::NiPoint3 v{offset[0],offset[1],offset[2]};
+    if (!Finite(v) || v.Length()>2048.f) return 0;
+    const auto nextApplied=NSTStageReplaceOffset(s->applied.translate,s->clientOwner,s->clientBase,v);
+    if(!Finite(nextApplied)) return 0;
+    s->applied.translate=nextApplied;
+    s->clientOffset=v; s->clientOwner=v.SqrLength()>0.f?owner:0;
+    s->npcParent->local.translate=s->applied.translate;
+    RefreshOnce(s->npcParent.get());
+    return 1;
+}
+
+extern "C" __declspec(dllexport) std::uint32_t NST_QueryActorTilt(std::uint32_t actorFormID) noexcept {
     return nstInteropState.Contains(actorFormID) ? 1u : 0u;
 }
 
@@ -2939,7 +3067,7 @@ SKSE_PLUGIN_LOAD(const SKSE::LoadInterface* skse) {
         autoTerrainEnabled.load(),kTerrainSampleRadius);
     spdlog::debug("[LocalAudit] Carrier=NPC Enabled={} DelayMs={} OnlyNoGraphWrites={} topologyWrites=0",
         localAuditEnabled.load(),localAuditDelayMs.load(),graphAuditOnly.load());
-    spdlog::debug("[SyncGuard] Enabled={} DelayMs={} MaxRecoveries={} MaxRootGap={:.0f} trigger=NODE_CHANGED outfitBaseAware=true failClosed=true noFrameHooks=true",
+    spdlog::debug("[SyncGuard] Enabled={} DelayMs={} MaxRecoveries={} MaxRootGap={:.0f} recoveryPolicy=WINDOW apiVersion=1 windowMs=10000 rapidIntervalMs=1000 limitScope=GROUP_ATTEMPTS_PER_WINDOW trigger=NODE_CHANGED outfitBaseAware=true failClosed=true noFrameHooks=true",
         syncGuardEnabled.load(),syncDelayMs.load(),syncMaxRecoveries.load(),syncMaxRootGap.load());
     spdlog::debug("[Features] Solo=true PlayerThreadOnly=true MultiActor={} MultiMaxSlopeDegrees={:.1f} (Solo/2P=30) FurnitureProbe={} (ABI v3 required, READ_ONLY)",multiEnabled.load(),multiMaxSlopeDegrees.load(),furnitureProbeEnabled.load());
     spdlog::debug("[FurnitureProbe] SkipBoundScenes={}",skipBoundFurniture.load());
